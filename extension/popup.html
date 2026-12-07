@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>UPIShield Link Checker</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header class="hero">
+    <div class="brand">
+      <span class="shield">🛡️</span>
+      <div>
+        <h1>UPIShield</h1>
+        <p>Link &amp; Phishing Inspector</p>
+      </div>
+    </div>
+    <span class="badge-live">MV3</span>
+  </header>
+
+  <main>
+    <label class="field-label" for="url-input">URL to scan</label>
+    <input
+      id="url-input"
+      type="url"
+      placeholder="https://example.com"
+      spellcheck="false"
+    />
+
+    <div class="actions">
+      <button id="scan-btn" class="btn-primary">Scan Link</button>
+      <button id="tab-btn" class="btn-secondary" title="Load active tab URL">Current Tab</button>
+    </div>
+
+    <details class="api-settings">
+      <summary>API Settings</summary>
+      <label class="field-label" for="api-input">UPIShield API URL</label>
+      <input id="api-input" type="text" value="http://127.0.0.1:8000" />
+    </details>
+
+    <div id="status-box" class="status-box hidden"></div>
+
+    <section id="result-card" class="result-card hidden">
+      <div class="score-row">
+        <div>
+          <div class="score-label">RISK SCORE</div>
+          <div id="score-value" class="score-value">0 / 100</div>
+        </div>
+        <span id="level-pill" class="level-pill">Low risk</span>
+      </div>
+      <p id="summary-text" class="summary-text"></p>
+      <div id="findings-list" class="findings-list"></div>
+    </section>
+  </main>
+
+  <script src="popup.js"></script>
+</body>
+</html>

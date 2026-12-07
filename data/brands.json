@@ -1,0 +1,65 @@
+{
+  "PhonePe": {
+    "domains": ["phonepe.com"],
+    "packages": {
+      "com.phonepe.app": []
+    },
+    "keywords": ["phonepe"]
+  },
+  "Google Pay": {
+    "domains": ["google.com"],
+    "packages": {
+      "com.google.android.apps.nbu.paisa.user": []
+    },
+    "keywords": ["googlepay", "gpay"]
+  },
+  "Paytm": {
+    "domains": ["paytm.com", "paytmbank.com"],
+    "packages": {
+      "net.one97.paytm": []
+    },
+    "keywords": ["paytm"]
+  },
+  "BHIM": {
+    "domains": ["bhimupi.org.in", "npci.org.in"],
+    "packages": {
+      "in.org.npci.upiapp": []
+    },
+    "keywords": ["bhim", "npci"]
+  },
+  "SBI": {
+    "domains": ["sbi.co.in", "onlinesbi.sbi"],
+    "packages": {
+      "com.sbi.lotusintouch": []
+    },
+    "keywords": ["sbi", "onlinesbi", "yonosbi"]
+  },
+  "HDFC Bank": {
+    "domains": ["hdfcbank.com"],
+    "packages": {
+      "com.snapwork.hdfc": []
+    },
+    "keywords": ["hdfc", "hdfcbank"]
+  },
+  "ICICI Bank": {
+    "domains": ["icicibank.com"],
+    "packages": {
+      "com.csam.icici.bank.imobile": []
+    },
+    "keywords": ["icici", "icicibank", "imobile"]
+  },
+  "Axis Bank": {
+    "domains": ["axisbank.com"],
+    "packages": {
+      "com.axis.mobile": []
+    },
+    "keywords": ["axisbank"]
+  },
+  "Kotak Mahindra Bank": {
+    "domains": ["kotak.com"],
+    "packages": {
+      "com.msf.kbank.mobile": []
+    },
+    "keywords": ["kotak"]
+  }
+}

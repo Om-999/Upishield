@@ -1,0 +1,633 @@
+"""Static Android APK analyzer for UPIShield (never executes or installs APKs)."""
+
+from dataclasses import dataclass, field
+from functools import lru_cache
+import hashlib
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import time
+from typing import Any, Callable
+from urllib.parse import urlparse
+
+from androguard.core.apk import APK
+from cryptography import x509
+from dotenv import load_dotenv
+import httpx
+
+from engine.models import AnalysisResult, Finding
+from engine.scoring import score_findings
+
+load_dotenv()
+
+DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+BRANDS_FILE = DATA_DIR / "brands.json"
+DEFAULT_VT_CACHE_FILE = Path(__file__).resolve().parent.parent / ".vt_cache.json"
+
+VT_API_BASE = "https://www.virustotal.com/api/v3/files"
+VT_MIN_FLAGGED_ENGINES = 5
+VT_MAX_PER_MINUTE = 4
+VT_MAX_PER_DAY = 500
+VT_TIMEOUT_SECONDS = 5.0
+
+_ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
+
+_SMS_PERMISSIONS = {
+    "android.permission.READ_SMS",
+    "android.permission.RECEIVE_SMS",
+    "android.permission.SEND_SMS",
+}
+
+_CONTACTS_CALL_PERMISSIONS = {
+    "android.permission.READ_CONTACTS",
+    "android.permission.READ_CALL_LOG",
+}
+
+_DANGEROUS_PERMISSIONS = {
+    "android.permission.READ_CALENDAR",
+    "android.permission.WRITE_CALENDAR",
+    "android.permission.CAMERA",
+    "android.permission.READ_CONTACTS",
+    "android.permission.WRITE_CONTACTS",
+    "android.permission.GET_ACCOUNTS",
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.ACCESS_COARSE_LOCATION",
+    "android.permission.ACCESS_BACKGROUND_LOCATION",
+    "android.permission.RECORD_AUDIO",
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.READ_PHONE_NUMBERS",
+    "android.permission.CALL_PHONE",
+    "android.permission.ANSWER_PHONE_CALLS",
+    "android.permission.READ_CALL_LOG",
+    "android.permission.WRITE_CALL_LOG",
+    "android.permission.ADD_VOICEMAIL",
+    "android.permission.USE_SIP",
+    "android.permission.BODY_SENSORS",
+    "android.permission.ACTIVITY_RECOGNITION",
+    "android.permission.SEND_SMS",
+    "android.permission.RECEIVE_SMS",
+    "android.permission.READ_SMS",
+    "android.permission.RECEIVE_WAP_PUSH",
+    "android.permission.RECEIVE_MMS",
+    "android.permission.READ_EXTERNAL_STORAGE",
+    "android.permission.WRITE_EXTERNAL_STORAGE",
+    "android.permission.READ_MEDIA_IMAGES",
+    "android.permission.READ_MEDIA_VIDEO",
+    "android.permission.READ_MEDIA_AUDIO",
+}
+DANGEROUS_PERMISSION_THRESHOLD = 6
+
+_BENIGN_HTTP_HOSTS = {
+    "schemas.android.com",
+    "www.w3.org",
+    "w3.org",
+    "xmlpull.org",
+    "www.apache.org",
+    "apache.org",
+    "creativecommons.org",
+    "purl.org",
+    "localhost",
+    "127.0.0.1",
+}
+
+_URL_BYTES_PATTERN = re.compile(rb"https?://[^\x00-\x1f\x7f\"'<>\\\s]{4,200}")
+_URL_STR_PATTERN = re.compile(r"https?://[^\s\"'<>\\]+", re.IGNORECASE)
+
+
+@dataclass
+class ApkMetadata:
+    """Statically extracted metadata from an Android APK."""
+
+    file_path: str
+    file_sha256: str
+    package_name: str
+    version_name: str
+    version_code: str
+    app_label: str
+    permissions: list[str] = field(default_factory=list)
+    cert_sha256_list: list[str] = field(default_factory=list)
+    is_signed: bool = False
+    is_debug_cert: bool = False
+    has_accessibility_service: bool = False
+    has_device_admin: bool = False
+    strings: list[str] = field(default_factory=list)
+
+
+@lru_cache(maxsize=1)
+def load_apk_brands_config() -> dict[str, dict[str, Any]]:
+    """Load brand keywords, official packages, and expected cert hashes."""
+    with BRANDS_FILE.open("r", encoding="utf-8") as handle:
+        data = json.load(handle)
+
+    normalized: dict[str, dict[str, Any]] = {}
+    for brand, info in data.items():
+        packages = {
+            pkg: [h.lower() for h in hashes]
+            for pkg, hashes in info.get("packages", {}).items()
+        }
+        normalized[brand] = {
+            "packages": packages,
+            "keywords": [kw.lower() for kw in info.get("keywords", [])],
+        }
+    return normalized
+
+
+def _compute_file_sha256(path: Path) -> str:
+    """Compute SHA-256 hex digest of a file in chunks."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest().lower()
+
+
+def _extract_cert_info(apk: APK) -> tuple[list[str], bool]:
+    """Extract signing certificate SHA-256 hashes and debug-cert status."""
+    der_certs: list[bytes] = []
+    for getter_name in (
+        "get_certificates_der_v3",
+        "get_certificates_der_v2",
+        "get_certificates_der_v1",
+    ):
+        getter = getattr(apk, getter_name, None)
+        if callable(getter):
+            try:
+                found = getter() or []
+                der_certs.extend(found)
+            except Exception:
+                continue
+
+    hashes: list[str] = []
+    is_debug = False
+    seen: set[str] = set()
+
+    for der in der_certs:
+        cert_hash = hashlib.sha256(der).hexdigest().lower()
+        if cert_hash not in seen:
+            seen.add(cert_hash)
+            hashes.append(cert_hash)
+        try:
+            cert = x509.load_der_x509_certificate(der)
+            subject_str = cert.subject.rfc4514_string().lower()
+            issuer_str = cert.issuer.rfc4514_string().lower()
+            if "android debug" in subject_str or "android debug" in issuer_str:
+                is_debug = True
+        except Exception:
+            continue
+
+    return hashes, is_debug
+
+
+def _detect_manifest_components(apk: APK) -> tuple[bool, bool]:
+    """Check AndroidManifest XML for AccessibilityService and DeviceAdmin."""
+    has_accessibility = False
+    has_device_admin = False
+
+    try:
+        manifest = apk.get_android_manifest_xml()
+    except Exception:
+        return False, False
+
+    if manifest is None:
+        return False, False
+
+    for service in manifest.findall(".//service"):
+        perm = service.attrib.get(f"{_ANDROID_NS}permission", "")
+        if perm == "android.permission.BIND_ACCESSIBILITY_SERVICE":
+            has_accessibility = True
+        for action in service.findall(".//intent-filter/action"):
+            if (
+                action.attrib.get(f"{_ANDROID_NS}name")
+                == "android.accessibilityservice.AccessibilityService"
+            ):
+                has_accessibility = True
+
+    for receiver in manifest.findall(".//receiver"):
+        perm = receiver.attrib.get(f"{_ANDROID_NS}permission", "")
+        if perm == "android.permission.BIND_DEVICE_ADMIN":
+            has_device_admin = True
+        for action in receiver.findall(".//intent-filter/action"):
+            if (
+                action.attrib.get(f"{_ANDROID_NS}name")
+                == "android.app.action.DEVICE_ADMIN_ENABLED"
+            ):
+                has_device_admin = True
+
+    return has_accessibility, has_device_admin
+
+
+def _extract_dex_urls(apk: APK) -> list[str]:
+    """Extract hardcoded HTTP(S) URLs from DEX bytecode without executing it."""
+    urls: list[str] = []
+    seen: set[str] = set()
+    try:
+        dex_list = apk.get_all_dex() or []
+    except Exception:
+        return urls
+
+    for dex_bytes in dex_list:
+        for match in _URL_BYTES_PATTERN.findall(dex_bytes):
+            decoded = match.decode("utf-8", errors="ignore")
+            if decoded not in seen:
+                seen.add(decoded)
+                urls.append(decoded)
+    return urls
+
+
+def extract_apk_metadata(apk_path: str | Path) -> ApkMetadata:
+    """Statically parse an APK file using androguard without running it."""
+    path = Path(apk_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"APK file not found: {path}")
+
+    file_sha256 = _compute_file_sha256(path)
+    apk = APK(str(path))
+
+    cert_hashes, is_debug = _extract_cert_info(apk)
+    has_accessibility, has_device_admin = _detect_manifest_components(apk)
+    permissions = sorted(set(apk.get_permissions() or []))
+    strings = _extract_dex_urls(apk)
+
+    return ApkMetadata(
+        file_path=str(path),
+        file_sha256=file_sha256,
+        package_name=(apk.get_package() or "").strip(),
+        version_name=str(apk.get_androidversion_name() or ""),
+        version_code=str(apk.get_androidversion_code() or ""),
+        app_label=(apk.get_app_name() or "").strip(),
+        permissions=permissions,
+        cert_sha256_list=cert_hashes,
+        is_signed=bool(cert_hashes),
+        is_debug_cert=is_debug,
+        has_accessibility_service=has_accessibility,
+        has_device_admin=has_device_admin,
+        strings=strings,
+    )
+
+
+def check_apk_brand_impersonation(meta: ApkMetadata) -> Finding | None:
+    """APK-01: App label contains a known brand name but package is unofficial."""
+    if not meta.app_label:
+        return None
+
+    brands = load_apk_brands_config()
+    label_lower = meta.app_label.lower()
+    label_tokens = set(re.findall(r"[a-z0-9]+", label_lower))
+
+    for brand_name, info in brands.items():
+        official_packages = set(info["packages"].keys())
+        if meta.package_name in official_packages:
+            continue
+        for keyword in info["keywords"]:
+            matched = keyword in label_tokens or (
+                len(keyword) >= 5 and keyword in label_lower
+            )
+            if matched:
+                return Finding(
+                    rule_id="APK-01",
+                    title=f"Fake app using the {brand_name} name",
+                    severity="high",
+                    points=35,
+                    explanation=(
+                        f"This app calls itself '{meta.app_label}', but its package "
+                        f"ID ({meta.package_name or 'unknown'}) is not the official "
+                        f"{brand_name} app."
+                    ),
+                )
+    return None
+
+
+def check_apk_cert_mismatch(meta: ApkMetadata) -> Finding | None:
+    """APK-02: Official package name with a mismatched signing certificate."""
+    if not meta.package_name:
+        return None
+
+    brands = load_apk_brands_config()
+    for brand_name, info in brands.items():
+        expected_hashes = info["packages"].get(meta.package_name)
+        if expected_hashes:
+            actual = {h.lower() for h in meta.cert_sha256_list}
+            if not (actual & set(expected_hashes)):
+                return Finding(
+                    rule_id="APK-02",
+                    title=f"Tampered {brand_name} app signature",
+                    severity="high",
+                    points=50,
+                    explanation=(
+                        f"This app uses the official {brand_name} package name, "
+                        "but its digital signature does not match the real app. "
+                        "It may be a modified or fake copy."
+                    ),
+                )
+    return None
+
+
+def check_apk_sms_permissions(meta: ApkMetadata) -> Finding | None:
+    """APK-03: Detect SMS read/receive/send permissions (OTP interception)."""
+    found = sorted(_SMS_PERMISSIONS & set(meta.permissions))
+    if found:
+        return Finding(
+            rule_id="APK-03",
+            title="Can read or send your SMS messages",
+            severity="high",
+            points=15,
+            explanation=(
+                "This app asks for permission to read or send SMS messages, "
+                "which scam apps use to steal bank OTPs."
+            ),
+        )
+    return None
+
+
+def check_apk_accessibility_service(meta: ApkMetadata) -> Finding | None:
+    """APK-04: Detect declared Accessibility Service."""
+    if meta.has_accessibility_service:
+        return Finding(
+            rule_id="APK-04",
+            title="Uses Accessibility Service (can control your screen)",
+            severity="high",
+            points=20,
+            explanation=(
+                "This app declares an Accessibility Service, which can read "
+                "what is on your screen and tap buttons without your consent."
+            ),
+        )
+    return None
+
+
+def check_apk_device_admin(meta: ApkMetadata) -> Finding | None:
+    """APK-05: Detect declared Device Admin receiver."""
+    if meta.has_device_admin:
+        return Finding(
+            rule_id="APK-05",
+            title="Asks for Device Admin control",
+            severity="high",
+            points=15,
+            explanation=(
+                "This app declares a Device Admin receiver, which can lock "
+                "your phone or make the app harder to uninstall."
+            ),
+        )
+    return None
+
+
+def check_apk_overlay_permission(meta: ApkMetadata) -> Finding | None:
+    """APK-06: Detect SYSTEM_ALERT_WINDOW (draw over other apps)."""
+    if "android.permission.SYSTEM_ALERT_WINDOW" in meta.permissions:
+        return Finding(
+            rule_id="APK-06",
+            title="Can draw over other apps",
+            severity="medium",
+            points=10,
+            explanation=(
+                "This app can display popups or fake screens on top of your "
+                "banking or UPI apps to steal PINs or passwords."
+            ),
+        )
+    return None
+
+
+def check_apk_install_packages(meta: ApkMetadata) -> Finding | None:
+    """APK-07: Detect REQUEST_INSTALL_PACKAGES permission."""
+    if "android.permission.REQUEST_INSTALL_PACKAGES" in meta.permissions:
+        return Finding(
+            rule_id="APK-07",
+            title="Can install other apps on your phone",
+            severity="medium",
+            points=8,
+            explanation=(
+                "This app asks for permission to install other APK files, "
+                "which dropper malware uses to install extra scam apps."
+            ),
+        )
+    return None
+
+
+def check_apk_contacts_call_log(meta: ApkMetadata) -> Finding | None:
+    """APK-08: Detect READ_CONTACTS or READ_CALL_LOG permissions."""
+    if _CONTACTS_CALL_PERMISSIONS & set(meta.permissions):
+        return Finding(
+            rule_id="APK-08",
+            title="Can read your contacts or call history",
+            severity="medium",
+            points=8,
+            explanation=(
+                "This app asks to read your contacts or call log, which scam "
+                "and loan apps use for harassment or targeting."
+            ),
+        )
+    return None
+
+
+def _is_ip_host(hostname: str) -> bool:
+    try:
+        ipaddress.ip_address(hostname.strip("[]"))
+        return True
+    except ValueError:
+        return False
+
+
+def check_apk_suspicious_strings(meta: ApkMetadata) -> Finding | None:
+    """APK-09: Detect Telegram bot URLs, raw IPs, or non-HTTPS endpoints."""
+    reasons: list[str] = []
+    for text in meta.strings:
+        for url in _URL_STR_PATTERN.findall(text):
+            parsed = urlparse(url)
+            host = (parsed.hostname or "").lower()
+            if not host or host in _BENIGN_HTTP_HOSTS:
+                continue
+
+            if "api.telegram.org/bot" in url.lower():
+                reasons.append("Telegram bot API URL")
+            elif _is_ip_host(host):
+                reasons.append(f"raw IP endpoint ({host})")
+            elif parsed.scheme.lower() == "http":
+                reasons.append(f"unencrypted HTTP endpoint ({host})")
+
+            if len(reasons) >= 3:
+                break
+        if len(reasons) >= 3:
+            break
+
+    if reasons:
+        unique_reasons = list(dict.fromkeys(reasons))
+        return Finding(
+            rule_id="APK-09",
+            title="Suspicious server links hidden inside the app",
+            severity="high",
+            points=15,
+            explanation=(
+                f"This app contains suspicious hardcoded endpoints "
+                f"({', '.join(unique_reasons[:3])}), often used by malware to "
+                "send stolen data."
+            ),
+        )
+    return None
+
+
+def check_apk_debug_or_unsigned(meta: ApkMetadata) -> Finding | None:
+    """APK-10: Detect unsigned APKs or APKs signed with a debug certificate."""
+    if not meta.is_signed or meta.is_debug_cert:
+        detail = "not digitally signed" if not meta.is_signed else "signed with a test/debug certificate"
+        return Finding(
+            rule_id="APK-10",
+            title="Missing or test-only app signature",
+            severity="medium",
+            points=10,
+            explanation=(
+                f"This app is {detail}. Legitimate banking and payment apps "
+                "are never released this way."
+            ),
+        )
+    return None
+
+
+def check_apk_excessive_dangerous_permissions(meta: ApkMetadata) -> Finding | None:
+    """APK-11: Flag APKs requesting 6 or more dangerous-group permissions."""
+    dangerous = sorted(_DANGEROUS_PERMISSIONS & set(meta.permissions))
+    if len(dangerous) >= DANGEROUS_PERMISSION_THRESHOLD:
+        return Finding(
+            rule_id="APK-11",
+            title=f"Requests {len(dangerous)} sensitive permissions",
+            severity="medium",
+            points=10,
+            explanation=(
+                f"This app asks for {len(dangerous)} sensitive permissions "
+                "(such as SMS, contacts, location, or camera), which is much "
+                "more than a typical utility needs."
+            ),
+        )
+    return None
+
+
+def _load_vt_cache(cache_file: Path) -> dict[str, Any]:
+    if not cache_file.is_file():
+        return {"results": {}, "timestamps": []}
+    try:
+        with cache_file.open("r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        if isinstance(data, dict):
+            data.setdefault("results", {})
+            data.setdefault("timestamps", [])
+            return data
+    except Exception:
+        pass
+    return {"results": {}, "timestamps": []}
+
+
+def _save_vt_cache(cache_file: Path, cache: dict[str, Any]) -> None:
+    try:
+        with cache_file.open("w", encoding="utf-8") as handle:
+            json.dump(cache, handle, indent=2)
+    except Exception:
+        pass
+
+
+def check_virustotal_hash(
+    meta: ApkMetadata,
+    cache_file: Path = DEFAULT_VT_CACHE_FILE,
+) -> Finding | None:
+    """APK-12: Optional VirusTotal SHA-256 hash lookup (never uploads the APK)."""
+    api_key = os.getenv("VT_API_KEY", "").strip()
+    if not api_key or not meta.file_sha256:
+        return None
+
+    cache = _load_vt_cache(cache_file)
+    cached_entry = cache["results"].get(meta.file_sha256)
+
+    if cached_entry is None:
+        now = time.time()
+        timestamps = [ts for ts in cache["timestamps"] if now - ts < 86400]
+        recent_minute = [ts for ts in timestamps if now - ts < 60]
+        if len(recent_minute) >= VT_MAX_PER_MINUTE or len(timestamps) >= VT_MAX_PER_DAY:
+            return None
+
+        try:
+            with httpx.Client(timeout=VT_TIMEOUT_SECONDS) as client:
+                response = client.get(
+                    f"{VT_API_BASE}/{meta.file_sha256}",
+                    headers={"x-apikey": api_key},
+                )
+            timestamps.append(now)
+            cache["timestamps"] = timestamps
+
+            if response.status_code == 200:
+                payload = response.json()
+                stats = (
+                    payload.get("data", {})
+                    .get("attributes", {})
+                    .get("last_analysis_stats", {})
+                )
+                cached_entry = {"malicious": int(stats.get("malicious", 0))}
+                cache["results"][meta.file_sha256] = cached_entry
+            elif response.status_code == 404:
+                cached_entry = {"malicious": 0}
+                cache["results"][meta.file_sha256] = cached_entry
+            _save_vt_cache(cache_file, cache)
+        except Exception:
+            return None
+
+    malicious_count = int((cached_entry or {}).get("malicious", 0))
+    if malicious_count >= VT_MIN_FLAGGED_ENGINES:
+        return Finding(
+            rule_id="APK-12",
+            title="Flagged as malware by security scanners",
+            severity="high",
+            points=30,
+            explanation=(
+                f"VirusTotal security scanners ({malicious_count} engines) "
+                "have flagged this file hash as malicious."
+            ),
+        )
+    return None
+
+
+APK_RULES: list[Callable[[ApkMetadata], Finding | None]] = [
+    check_apk_brand_impersonation,
+    check_apk_cert_mismatch,
+    check_apk_sms_permissions,
+    check_apk_accessibility_service,
+    check_apk_device_admin,
+    check_apk_overlay_permission,
+    check_apk_install_packages,
+    check_apk_contacts_call_log,
+    check_apk_suspicious_strings,
+    check_apk_debug_or_unsigned,
+    check_apk_excessive_dangerous_permissions,
+    check_virustotal_hash,
+]
+
+
+def analyze_apk_metadata(meta: ApkMetadata) -> AnalysisResult:
+    """Run all static APK rules against extracted metadata."""
+    findings: list[Finding] = []
+    for rule in APK_RULES:
+        finding = rule(meta)
+        if finding is not None:
+            findings.append(finding)
+
+    details: dict[str, Any] = {
+        "package_name": meta.package_name,
+        "version": meta.version_name,
+        "version_code": meta.version_code,
+        "app_label": meta.app_label,
+        "file_sha256": meta.file_sha256,
+        "signing_cert_sha256": meta.cert_sha256_list[0] if meta.cert_sha256_list else None,
+        "signing_certs_sha256": meta.cert_sha256_list,
+        "permissions": meta.permissions,
+    }
+
+    return score_findings(
+        target_type="apk",
+        target=meta.package_name or Path(meta.file_path).name,
+        findings=findings,
+        details=details,
+    )
+
+
+def analyze_apk(apk_path: str | Path) -> AnalysisResult:
+    """Statically analyze an Android APK file and return an AnalysisResult."""
+    meta = extract_apk_metadata(apk_path)
+    return analyze_apk_metadata(meta)

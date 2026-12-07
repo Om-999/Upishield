@@ -1,0 +1,473 @@
+"""Unit tests for engine.url_analyzer (URL-01 through URL-11)."""
+
+from datetime import datetime, timedelta, timezone
+import socket
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import httpx
+import pytest
+
+from engine.url_analyzer import (
+    analyze_url,
+    check_apk_download,
+    check_brand_in_subdomain_or_path,
+    check_domain_age,
+    check_excessive_redirects,
+    check_lookalike_domain,
+    check_no_https,
+    check_punycode,
+    check_raw_ip,
+    check_scam_keywords,
+    check_shortener,
+    check_suspicious_tld,
+    parse_url,
+)
+
+
+def _mock_stream_response(status_code: int, location: str | None = None) -> MagicMock:
+    response = MagicMock()
+    response.status_code = status_code
+    response.headers = {"location": location} if location else {}
+    cm = MagicMock()
+    cm.__enter__.return_value = response
+    cm.__exit__.return_value = False
+    return cm
+
+
+@pytest.fixture(autouse=True)
+def _mock_network_and_whois():
+    """Prevent any real network or WHOIS calls during unit tests."""
+    default_resp = _mock_stream_response(200)
+    mock_client = MagicMock()
+    mock_client.stream.return_value = default_resp
+    mock_client_cm = MagicMock()
+    mock_client_cm.__enter__.return_value = mock_client
+    mock_client_cm.__exit__.return_value = False
+
+    old_domain = SimpleNamespace(
+        creation_date=datetime.now(timezone.utc) - timedelta(days=3650)
+    )
+
+    with (
+        patch("engine.url_analyzer.httpx.Client", return_value=mock_client_cm),
+        patch("engine.url_analyzer.whois.whois", return_value=old_domain),
+        patch(
+            "engine.url_analyzer.socket.getaddrinfo",
+            return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))],
+        ),
+    ):
+        yield
+
+
+# --- URL-01: Lookalike domain ---
+
+
+def test_url01_lookalike_domain_positive() -> None:
+    finding = check_lookalike_domain(parse_url("https://ph0nepe.com/login"))
+    assert finding is not None
+    assert finding.rule_id == "URL-01"
+    assert finding.points == 35
+
+
+def test_url01_official_domain_negative() -> None:
+    assert check_lookalike_domain(parse_url("https://www.phonepe.com/about")) is None
+
+
+def test_url01_unrelated_domain_negative() -> None:
+    assert check_lookalike_domain(parse_url("https://example.org/home")) is None
+
+
+# --- URL-02: Brand name in subdomain/path ---
+
+
+def test_url02_brand_in_subdomain_positive() -> None:
+    finding = check_brand_in_subdomain_or_path(
+        parse_url("https://phonepe-kyc.evil.org/login")
+    )
+    assert finding is not None
+    assert finding.rule_id == "URL-02"
+    assert finding.points == 25
+
+
+def test_url02_brand_in_path_positive() -> None:
+    finding = check_brand_in_subdomain_or_path(
+        parse_url("https://evil.org/hdfc/verify")
+    )
+    assert finding is not None
+    assert finding.rule_id == "URL-02"
+
+
+def test_url02_official_domain_negative() -> None:
+    assert (
+        check_brand_in_subdomain_or_path(
+            parse_url("https://business.phonepe.com/phonepe-switch")
+        )
+        is None
+    )
+
+
+# --- URL-03: Punycode / IDN homograph ---
+
+
+def test_url03_punycode_positive() -> None:
+    finding = check_punycode(parse_url("https://xn--pple-43d.com/login"))
+    assert finding is not None
+    assert finding.rule_id == "URL-03"
+    assert finding.points == 30
+
+
+def test_url03_non_ascii_homograph_positive() -> None:
+    finding = check_punycode(parse_url("https://аpple.com"))
+    assert finding is not None
+    assert finding.rule_id == "URL-03"
+
+
+def test_url03_punycode_negative() -> None:
+    assert check_punycode(parse_url("https://www.phonepe.com/about")) is None
+
+
+# --- URL-04: URL shortener + mocked resolution ---
+
+
+def test_url04_shortener_positive() -> None:
+    finding = check_shortener(parse_url("https://bit.ly/3xyzABC"))
+    assert finding is not None
+    assert finding.rule_id == "URL-04"
+    assert finding.points == 10
+
+
+def test_url04_shortener_negative() -> None:
+    assert check_shortener(parse_url("https://sbi.co.in/web/personal-banking")) is None
+
+
+def test_url04_resolves_and_analyzes_final_url() -> None:
+    redirect_resp = _mock_stream_response(301, "http://45.133.1.50/kyc-update")
+    final_resp = _mock_stream_response(200)
+
+    mock_client = MagicMock()
+    mock_client.stream.side_effect = [redirect_resp, final_resp]
+    mock_client_cm = MagicMock()
+    mock_client_cm.__enter__.return_value = mock_client
+    mock_client_cm.__exit__.return_value = False
+
+    with patch("engine.url_analyzer.httpx.Client", return_value=mock_client_cm):
+        result = analyze_url("https://bit.ly/free-kyc")
+
+    rule_ids = {f.rule_id for f in result.findings}
+    assert "URL-04" in rule_ids
+    assert "URL-05" in rule_ids
+    assert "URL-07" in rule_ids
+    assert "URL-08" in rule_ids
+    assert result.details["resolved_url"] == "http://45.133.1.50/kyc-update"
+    assert result.score == 55
+    assert result.level == "Suspicious"
+
+
+def test_url04_handles_network_error_gracefully() -> None:
+    mock_client = MagicMock()
+    mock_client.stream.side_effect = httpx.ConnectError("Connection failed")
+    mock_client_cm = MagicMock()
+    mock_client_cm.__enter__.return_value = mock_client
+    mock_client_cm.__exit__.return_value = False
+
+    with patch("engine.url_analyzer.httpx.Client", return_value=mock_client_cm):
+        result = analyze_url("https://tinyurl.com/abc123")
+
+    assert [f.rule_id for f in result.findings] == ["URL-04"]
+    assert result.details["resolved_url"] is None
+    assert "resolve_error" in result.details
+
+
+def test_resolve_handles_invalid_idna_gracefully() -> None:
+    mock_client = MagicMock()
+    mock_client.stream.side_effect = UnicodeError("Invalid IDNA codepoint")
+    mock_client_cm = MagicMock()
+    mock_client_cm.__enter__.return_value = mock_client
+    mock_client_cm.__exit__.return_value = False
+
+    with patch("engine.url_analyzer.httpx.Client", return_value=mock_client_cm):
+        result = analyze_url("http://xn--sbi-90a.xyz/refund")
+
+    assert result.details["resolved_url"] is None
+    assert "resolve_error" in result.details
+    assert result.score >= 60
+
+
+# --- URL-05: Raw IP address ---
+
+
+def test_url05_raw_ipv4_positive() -> None:
+    finding = check_raw_ip(parse_url("http://103.21.244.0/upi"))
+    assert finding is not None
+    assert finding.rule_id == "URL-05"
+    assert finding.points == 25
+
+
+def test_url05_raw_ipv6_positive() -> None:
+    finding = check_raw_ip(parse_url("http://[2001:db8::1]/login"))
+    assert finding is not None
+    assert finding.rule_id == "URL-05"
+
+
+def test_url05_raw_ip_negative() -> None:
+    assert check_raw_ip(parse_url("https://paytm.com")) is None
+
+
+# --- URL-06: Suspicious TLD ---
+
+
+def test_url06_suspicious_tld_positive() -> None:
+    finding = check_suspicious_tld(parse_url("https://sbi-help.xyz/login"))
+    assert finding is not None
+    assert finding.rule_id == "URL-06"
+    assert finding.points == 10
+
+
+def test_url06_suspicious_tld_negative() -> None:
+    assert check_suspicious_tld(parse_url("https://hdfcbank.com")) is None
+    assert check_suspicious_tld(parse_url("http://127.0.0.1/test")) is None
+
+
+# --- URL-07: Scam keywords ---
+
+
+def test_url07_scam_keywords_positive() -> None:
+    finding = check_scam_keywords(parse_url("https://example.com/kyc-update/verify"))
+    assert finding is not None
+    assert finding.rule_id == "URL-07"
+    assert finding.points == 10
+
+
+def test_url07_scam_keywords_negative() -> None:
+    assert check_scam_keywords(parse_url("https://npci.org.in/what-we-do/upi")) is None
+
+
+# --- URL-08: No HTTPS ---
+
+
+def test_url08_no_https_positive() -> None:
+    finding = check_no_https(parse_url("http://example.com"))
+    assert finding is not None
+    assert finding.rule_id == "URL-08"
+    assert finding.points == 10
+
+
+def test_url08_missing_scheme_positive() -> None:
+    finding = check_no_https(parse_url("example.com/pay"))
+    assert finding is not None
+    assert finding.rule_id == "URL-08"
+
+
+def test_url08_https_negative() -> None:
+    assert check_no_https(parse_url("https://example.com")) is None
+
+
+# --- URL-09: Domain age (WHOIS) ---
+
+
+def test_url09_new_domain_positive() -> None:
+    recent = SimpleNamespace(
+        creation_date=datetime.now(timezone.utc) - timedelta(days=5)
+    )
+    with patch("engine.url_analyzer.whois.whois", return_value=recent):
+        finding = check_domain_age(parse_url("https://brandnew-site.com"))
+
+    assert finding is not None
+    assert finding.rule_id == "URL-09"
+    assert finding.points == 25
+
+
+def test_url09_whois_failure_zero_points_note() -> None:
+    with patch("engine.url_analyzer.whois.whois", side_effect=RuntimeError("WHOIS timeout")):
+        finding = check_domain_age(parse_url("https://unknown-whois.com"))
+
+    assert finding is not None
+    assert finding.rule_id == "URL-09"
+    assert finding.points == 0
+    assert "could not verify" in finding.explanation.lower()
+
+
+def test_url09_established_domain_negative() -> None:
+    assert check_domain_age(parse_url("https://sbi.co.in")) is None
+
+
+# --- URL-10: Excessive redirects ---
+
+
+def test_url10_excessive_redirects_positive() -> None:
+    finding = check_excessive_redirects(4)
+    assert finding is not None
+    assert finding.rule_id == "URL-10"
+    assert finding.points == 10
+
+
+def test_url10_excessive_redirects_negative() -> None:
+    assert check_excessive_redirects(3) is None
+
+
+def test_url10_analyze_url_flags_four_redirects() -> None:
+    mock_client = MagicMock()
+    mock_client.stream.side_effect = [
+        _mock_stream_response(302, "https://hop1.example.org/a"),
+        _mock_stream_response(302, "https://hop2.example.org/b"),
+        _mock_stream_response(302, "https://hop3.example.org/c"),
+        _mock_stream_response(302, "https://hop4.example.org/d"),
+        _mock_stream_response(200),
+    ]
+    mock_client_cm = MagicMock()
+    mock_client_cm.__enter__.return_value = mock_client
+    mock_client_cm.__exit__.return_value = False
+
+    with patch("engine.url_analyzer.httpx.Client", return_value=mock_client_cm):
+        result = analyze_url("https://start.example.org")
+
+    assert result.details["redirect_count"] == 4
+    assert any(f.rule_id == "URL-10" for f in result.findings)
+
+
+# --- URL-11: APK download link ---
+
+
+def test_url11_apk_download_positive() -> None:
+    finding = check_apk_download(parse_url("https://example.org/files/yono-update.apk"))
+    assert finding is not None
+    assert finding.rule_id == "URL-11"
+    assert finding.points == 25
+
+
+def test_url11_apk_download_negative() -> None:
+    assert check_apk_download(parse_url("https://example.org/help.html")) is None
+
+
+# --- End-to-end analyze_url ---
+
+
+def test_analyze_url_benign() -> None:
+    result = analyze_url("https://www.npci.org.in/what-we-do/upi/product-overview")
+    assert result.target_type == "url"
+    assert result.score == 0
+    assert result.level == "Low risk"
+    assert result.findings == []
+
+
+def test_analyze_url_high_risk() -> None:
+    result = analyze_url("http://xn--sbi-90a.xyz/kyc/refund")
+    assert result.score == 85
+    assert result.level == "High risk"
+    assert {f.rule_id for f in result.findings} == {
+        "URL-02",
+        "URL-03",
+        "URL-06",
+        "URL-07",
+        "URL-08",
+    }
+
+
+def test_analyze_url_empty_raises() -> None:
+    with pytest.raises(ValueError):
+        analyze_url("   ")
+
+
+# --- SSRF protection & scheme allowlist ---
+
+
+@pytest.mark.parametrize(
+    ("target_url", "resolved_ip"),
+    [
+        ("http://localhost/admin", "127.0.0.1"),
+        ("http://127.0.0.1/admin", "127.0.0.1"),
+        ("http://10.0.0.1/internal", "10.0.0.1"),
+        ("http://172.16.0.1/internal", "172.16.0.1"),
+        ("http://192.168.1.1/router", "192.168.1.1"),
+        ("http://169.254.169.254/latest/meta-data", "169.254.169.254"),
+        ("http://[::1]/admin", "::1"),
+        ("http://[::ffff:127.0.0.1]/admin", "::ffff:127.0.0.1"),
+        ("http://100.64.0.1/cgnat", "100.64.0.1"),
+    ],
+)
+def test_ssrf_blocks_non_public_targets_without_sending_request(
+    target_url: str,
+    resolved_ip: str,
+) -> None:
+    mock_client = MagicMock()
+    mock_client_cm = MagicMock()
+    mock_client_cm.__enter__.return_value = mock_client
+    mock_client_cm.__exit__.return_value = False
+
+    family = socket.AF_INET6 if ":" in resolved_ip else socket.AF_INET
+    addr_entry = (family, socket.SOCK_STREAM, 6, "", (resolved_ip, 0))
+
+    with (
+        patch("engine.url_analyzer.httpx.Client", return_value=mock_client_cm),
+        patch("engine.url_analyzer.socket.getaddrinfo", return_value=[addr_entry]),
+    ):
+        result = analyze_url(target_url)
+
+    mock_client.stream.assert_not_called()
+    assert result.details.get("ssrf_blocked") is True
+    assert result.details["resolved_url"] is None
+    safe_findings = [f for f in result.findings if f.rule_id == "URL-SAFE"]
+    assert len(safe_findings) == 1
+    assert safe_findings[0].points == 0
+    # Static rules (e.g., URL-08 no HTTPS) still run.
+    assert any(f.rule_id == "URL-08" for f in result.findings)
+
+
+def test_ssrf_allows_public_ip_with_mocked_dns() -> None:
+    mock_client = MagicMock()
+    mock_client.stream.return_value = _mock_stream_response(200)
+    mock_client_cm = MagicMock()
+    mock_client_cm.__enter__.return_value = mock_client
+    mock_client_cm.__exit__.return_value = False
+
+    addr_entry = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))
+    with (
+        patch("engine.url_analyzer.httpx.Client", return_value=mock_client_cm),
+        patch("engine.url_analyzer.socket.getaddrinfo", return_value=[addr_entry]),
+    ):
+        result = analyze_url("https://93.184.216.34/login")
+
+    mock_client.stream.assert_called_once()
+    assert result.details.get("ssrf_blocked") is None
+    assert result.details["resolved_url"] == "https://93.184.216.34/login"
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "file:///etc/passwd",
+        "ftp://example.com/archive.zip",
+        "gopher://127.0.0.1:6379/_INFO",
+        "data:text/html,<script>alert(1)</script>",
+    ],
+)
+def test_non_http_schemes_rejected(bad_url: str) -> None:
+    with pytest.raises(ValueError):
+        analyze_url(bad_url)
+
+
+def test_ssrf_blocks_redirect_from_public_url_to_private_ip() -> None:
+    redirect_resp = _mock_stream_response(302, "http://192.168.1.1/admin")
+    mock_client = MagicMock()
+    mock_client.stream.return_value = redirect_resp
+    mock_client_cm = MagicMock()
+    mock_client_cm.__enter__.return_value = mock_client
+    mock_client_cm.__exit__.return_value = False
+
+    def _fake_getaddrinfo(host: str, *_args, **_kwargs):
+        if host == "192.168.1.1":
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.1.1", 0))]
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))]
+
+    with (
+        patch("engine.url_analyzer.httpx.Client", return_value=mock_client_cm),
+        patch("engine.url_analyzer.socket.getaddrinfo", side_effect=_fake_getaddrinfo),
+    ):
+        result = analyze_url("https://bit.ly/public-to-private")
+
+    # Hop 1 was fetched, hop 2 (private IP) was blocked before any request.
+    assert mock_client.stream.call_count == 1
+    assert result.details.get("ssrf_blocked") is True
+    assert result.details["resolved_url"] is None
+    assert any(f.rule_id == "URL-SAFE" and f.points == 0 for f in result.findings)
