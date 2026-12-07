@@ -33,7 +33,10 @@ _ALLOWED_SCHEMES = {"http", "https"}
 _EXPLICIT_UNSAFE_SCHEMES = ("file:", "ftp:", "gopher:", "data:", "javascript:", "vbscript:")
 
 # Use the bundled Public Suffix List snapshot without making network requests.
-_TLD_EXTRACTOR = tldextract.TLDExtract(suffix_list_urls=())
+_TLD_EXTRACTOR = tldextract.TLDExtract(
+    suffix_list_urls=(),
+    extra_suffixes=["bank.in"],
+)
 
 
 @dataclass(frozen=True)
@@ -113,19 +116,19 @@ def _is_public_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool
     return True
 
 
-def _validate_url_target(url: str) -> str | None:
+def _validate_url_target(url: str) -> tuple[str | None, str | None]:
     """Validate URL scheme and resolved IPs against SSRF.
 
-    Returns a reason string if the target must be blocked, or None if safe.
+    Returns (error_reason, failure_kind) where failure_kind is 'ssrf', 'dns', or None.
     """
     parsed = urlparse(url)
     scheme = parsed.scheme.lower()
     if scheme not in _ALLOWED_SCHEMES:
-        return f"Blocked unsupported URL scheme: {scheme or 'unknown'}."
+        return f"Blocked unsupported URL scheme: {scheme or 'unknown'}.", "ssrf"
 
     hostname = (parsed.hostname or "").strip("[]").lower()
     if not hostname:
-        return "Blocked URL with missing hostname."
+        return "Blocked URL with missing hostname.", "ssrf"
 
     # Check literal IP directly if applicable, and always resolve via getaddrinfo.
     try:
@@ -134,16 +137,16 @@ def _validate_url_target(url: str) -> str | None:
         literal_ip = None
 
     if literal_ip is not None and not _is_public_ip(literal_ip):
-        return f"Blocked non-public IP address: {hostname}."
+        return f"Blocked non-public IP address: {hostname}.", "ssrf"
 
     # Known limitation: DNS rebinding can occur between socket.getaddrinfo() check and httpx connect.
     try:
         addr_info = socket.getaddrinfo(hostname, None, type=socket.SOCK_STREAM)
     except OSError as exc:
-        return f"DNS resolution failed for {hostname}: {exc}"
+        return f"DNS resolution failed for {hostname}: {exc}", "dns"
 
     if not addr_info:
-        return f"DNS resolution returned no addresses for {hostname}."
+        return f"DNS resolution returned no addresses for {hostname}.", "dns"
 
     for entry in addr_info:
         sockaddr = entry[4]
@@ -153,11 +156,11 @@ def _validate_url_target(url: str) -> str | None:
         try:
             resolved_ip = ipaddress.ip_address(raw_ip)
         except ValueError:
-            return f"Blocked invalid resolved IP address: {raw_ip}."
+            return f"Blocked invalid resolved IP address: {raw_ip}.", "ssrf"
         if not _is_public_ip(resolved_ip):
-            return f"Blocked non-public resolved IP address: {raw_ip}."
+            return f"Blocked non-public resolved IP address: {raw_ip}.", "ssrf"
 
-    return None
+    return None, None
 
 
 def parse_url(url: str) -> ParsedUrl:
@@ -248,6 +251,8 @@ def _keyword_matches_tokens(keyword: str, tokens: set[str]) -> bool:
 def check_brand_in_subdomain_or_path(parsed: ParsedUrl) -> Finding | None:
     """URL-02: Detect brand names in host or path on non-official domains."""
     if parsed.is_ip or not parsed.registered_domain:
+        return None
+    if parsed.suffix == "bank.in" and parsed.hostname.endswith(".bank.in"):
         return None
 
     brands = load_brands_config()
@@ -507,6 +512,44 @@ def check_apk_download(parsed: ParsedUrl) -> Finding | None:
     return None
 
 
+def check_bank_in_domain(parsed: ParsedUrl) -> Finding | None:
+    """BANK-IN: Informational finding for RBI-regulated .bank.in domains."""
+    if parsed.is_ip:
+        return None
+    if parsed.suffix == "bank.in" and parsed.hostname.endswith(".bank.in"):
+        return Finding(
+            rule_id="BANK-IN",
+            title="RBI-regulated .bank.in domain",
+            severity="low",
+            points=0,
+            explanation=(
+                "This website uses the .bank.in domain, which is reserved for "
+                "banks regulated by the RBI."
+            ),
+        )
+    return None
+
+
+def check_bank_in_spoofing(parsed: ParsedUrl) -> Finding | None:
+    """URL-12: Detect 'bank.in' or 'bank-in' spoofing on non-.bank.in domains."""
+    if parsed.hostname.endswith(".bank.in") or parsed.hostname == "bank.in":
+        return None
+    target_text = f"{parsed.hostname}{parsed.path}".lower()
+    if "bank.in" in target_text or "bank-in" in target_text:
+        return Finding(
+            rule_id="URL-12",
+            title="Fake .bank.in banking domain",
+            severity="high",
+            points=30,
+            explanation=(
+                "This link uses 'bank.in' or 'bank-in' to impersonate an "
+                "official RBI-regulated bank website, but it is hosted on a "
+                "different domain."
+            ),
+        )
+    return None
+
+
 URL_RULES: list[Callable[[ParsedUrl], Finding | None]] = [
     check_lookalike_domain,
     check_brand_in_subdomain_or_path,
@@ -518,6 +561,8 @@ URL_RULES: list[Callable[[ParsedUrl], Finding | None]] = [
     check_no_https,
     check_domain_age,
     check_apk_download,
+    check_bank_in_domain,
+    check_bank_in_spoofing,
 ]
 
 
@@ -526,7 +571,7 @@ def resolve_url_redirects(
 ) -> tuple[str | None, list[str], str | None, str | None]:
     """Follow up to 5 redirects manually without downloading response bodies.
 
-    Returns (final_url, redirect_chain, error_message, blocked_reason).
+    Returns (final_url, redirect_chain, error_message, failure_kind).
     """
     current_url = url
     chain: list[str] = [current_url]
@@ -537,9 +582,9 @@ def resolve_url_redirects(
             follow_redirects=False,
         ) as client:
             for _ in range(MAX_REDIRECTS):
-                blocked_reason = _validate_url_target(current_url)
-                if blocked_reason is not None:
-                    return None, chain, blocked_reason, blocked_reason
+                reason, failure_kind = _validate_url_target(current_url)
+                if reason is not None:
+                    return None, chain, reason, failure_kind
 
                 with client.stream("GET", current_url) as response:
                     if response.status_code not in _REDIRECT_STATUS_CODES:
@@ -551,9 +596,9 @@ def resolve_url_redirects(
                     chain.append(next_url)
                     current_url = next_url
 
-            blocked_reason = _validate_url_target(current_url)
-            if blocked_reason is not None:
-                return None, chain, blocked_reason, blocked_reason
+            reason, failure_kind = _validate_url_target(current_url)
+            if reason is not None:
+                return None, chain, reason, failure_kind
         return current_url, chain, None, None
     except (httpx.HTTPError, UnicodeError, ValueError) as exc:
         return None, chain, str(exc), None
@@ -584,7 +629,7 @@ def analyze_url(url: str) -> AnalysisResult:
         "is_ip": parsed.is_ip,
     }
 
-    final_url, redirect_chain, resolve_error, blocked_reason = resolve_url_redirects(
+    final_url, redirect_chain, resolve_error, failure_kind = resolve_url_redirects(
         parsed.normalized_url
     )
     redirect_count = max(0, len(redirect_chain) - 1)
@@ -593,7 +638,7 @@ def analyze_url(url: str) -> AnalysisResult:
     details["resolved_url"] = final_url
     if resolve_error:
         details["resolve_error"] = resolve_error
-    if blocked_reason:
+    if failure_kind == "ssrf":
         details["ssrf_blocked"] = True
         findings.append(
             Finding(
@@ -604,6 +649,20 @@ def analyze_url(url: str) -> AnalysisResult:
                 explanation=(
                     "Live redirect checks were skipped for safety because the link "
                     "targets a local, private, or restricted address."
+                ),
+            )
+        )
+    elif failure_kind == "dns":
+        details["dns_failed"] = True
+        findings.append(
+            Finding(
+                rule_id="URL-NET",
+                title="Website could not be reached",
+                severity="low",
+                points=0,
+                explanation=(
+                    "We could not reach this website. It may not exist or may "
+                    "have been taken down."
                 ),
             )
         )

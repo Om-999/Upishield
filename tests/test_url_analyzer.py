@@ -496,3 +496,102 @@ def test_ssrf_blocks_redirect_from_public_url_to_private_ip() -> None:
     assert result.details.get("ssrf_blocked") is True
     assert result.details["resolved_url"] is None
     assert any(f.rule_id == "URL-SAFE" and f.points == 0 for f in result.findings)
+
+
+# --- .bank.in parsing, BANK-IN, URL-12, URL-NET, related_domains ---
+
+
+def test_bank_in_domain_parsing() -> None:
+    parsed = parse_url("https://www.hdfc.bank.in/")
+    assert parsed.subdomain == "www"
+    assert parsed.registered_domain == "hdfc.bank.in"
+    assert parsed.suffix == "bank.in"
+
+
+def test_bank_in_gets_info_finding_and_no_url02() -> None:
+    result = analyze_url("https://www.hdfc.bank.in/")
+    rule_ids = {f.rule_id for f in result.findings}
+    assert "BANK-IN" in rule_ids
+    assert "URL-02" not in rule_ids
+    bank_finding = next(f for f in result.findings if f.rule_id == "BANK-IN")
+    assert bank_finding.points == 0
+    assert "reserved for banks regulated by the rbi" in bank_finding.explanation.lower()
+    assert result.score == 0
+    assert result.level == "Low risk"
+
+
+def test_hdfcbank_redirect_to_bank_in_is_low_risk() -> None:
+    redirect_resp = _mock_stream_response(301, "https://www.hdfc.bank.in/")
+    final_resp = _mock_stream_response(200)
+
+    mock_client = MagicMock()
+    mock_client.stream.side_effect = [redirect_resp, final_resp]
+    mock_client_cm = MagicMock()
+    mock_client_cm.__enter__.return_value = mock_client
+    mock_client_cm.__exit__.return_value = False
+
+    with patch("engine.url_analyzer.httpx.Client", return_value=mock_client_cm):
+        result = analyze_url("https://www.hdfcbank.com")
+
+    assert result.details["resolved_url"] == "https://www.hdfc.bank.in/"
+    assert result.level == "Low risk"
+    assert "URL-02" not in {f.rule_id for f in result.findings}
+
+
+@pytest.mark.parametrize(
+    "spoofed_url",
+    [
+        "https://sbi.bank.in.secure-login.xyz",
+        "https://sbi-bank-in.top",
+    ],
+)
+def test_url12_bank_in_spoofing_positive(spoofed_url: str) -> None:
+    result = analyze_url(spoofed_url)
+    url12 = [f for f in result.findings if f.rule_id == "URL-12"]
+    assert len(url12) == 1
+    assert url12[0].points == 30
+    assert result.score >= 30
+
+
+def test_dns_failure_gives_url_net_and_no_url_safe() -> None:
+    mock_client = MagicMock()
+    mock_client_cm = MagicMock()
+    mock_client_cm.__enter__.return_value = mock_client
+    mock_client_cm.__exit__.return_value = False
+
+    with (
+        patch("engine.url_analyzer.httpx.Client", return_value=mock_client_cm),
+        patch(
+            "engine.url_analyzer.socket.getaddrinfo",
+            side_effect=socket.gaierror("Name or service not known"),
+        ),
+    ):
+        result = analyze_url("https://nonexistent-domain.example")
+
+    rule_ids = {f.rule_id for f in result.findings}
+    assert "URL-NET" in rule_ids
+    assert "URL-SAFE" not in rule_ids
+    assert result.details.get("ssrf_blocked") is None
+    net_finding = next(f for f in result.findings if f.rule_id == "URL-NET")
+    assert net_finding.points == 0
+    assert "private" not in net_finding.explanation.lower()
+
+
+def test_related_domains_exempts_url02_and_flags_unrelated() -> None:
+    mock_brands = {
+        "ICICI Bank": {
+            "domains": ["icicibank.com"],
+            "related_domains": ["icicidirect.com"],
+            "keywords": ["icici"],
+        }
+    }
+    with patch("engine.url_analyzer.load_brands_config", return_value=mock_brands):
+        assert (
+            check_brand_in_subdomain_or_path(parse_url("https://www.icicidirect.com/refund"))
+            is None
+        )
+        unrelated = check_brand_in_subdomain_or_path(
+            parse_url("https://icici-help.example.org/login")
+        )
+        assert unrelated is not None
+        assert unrelated.rule_id == "URL-02"

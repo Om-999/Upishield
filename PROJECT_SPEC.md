@@ -99,6 +99,7 @@ Each rule = one small function returning `Finding | None`. Each module keeps a r
 | URL-09 | Domain age < 30 days (WHOIS). If lookup fails: 0 points, add an info note "could not verify" | 25 |
 | URL-10 | More than 3 redirects | 10 |
 | URL-11 | Link points to an `.apk` download | 25 |
+| URL-12 | `.bank.in` or `bank-in` spoofing on a non-`.bank.in` domain | 30 |
 
 Network rules: timeout 5 s, follow at most 5 redirects manually, never download or execute response bodies.
 
