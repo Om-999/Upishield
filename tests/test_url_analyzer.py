@@ -543,6 +543,7 @@ def test_hdfcbank_redirect_to_bank_in_is_low_risk() -> None:
     [
         "https://sbi.bank.in.secure-login.xyz",
         "https://sbi-bank-in.top",
+        "https://secure-sbi-bank-in-login.com",
     ],
 )
 def test_url12_bank_in_spoofing_positive(spoofed_url: str) -> None:
@@ -551,6 +552,20 @@ def test_url12_bank_in_spoofing_positive(spoofed_url: str) -> None:
     assert len(url12) == 1
     assert url12[0].points == 30
     assert result.score >= 30
+
+
+@pytest.mark.parametrize(
+    "benign_url",
+    [
+        "https://example.com/bank-interest-rates",
+        "https://example.com/bank-info",
+        "https://www.examplebank.in/",
+        "https://www.hdfc.bank.in/",
+    ],
+)
+def test_url12_bank_in_spoofing_negative(benign_url: str) -> None:
+    result = analyze_url(benign_url)
+    assert not any(f.rule_id == "URL-12" for f in result.findings)
 
 
 def test_dns_failure_gives_url_net_and_no_url_safe() -> None:
