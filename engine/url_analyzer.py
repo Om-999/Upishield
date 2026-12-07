@@ -31,7 +31,8 @@ MAX_LOOKALIKE_DISTANCE = 2
 _REDIRECT_STATUS_CODES = {301, 302, 303, 307, 308}
 _ALLOWED_SCHEMES = {"http", "https"}
 _EXPLICIT_UNSAFE_SCHEMES = ("file:", "ftp:", "gopher:", "data:", "javascript:", "vbscript:")
-_BANK_IN_SPOOF_PATTERN = re.compile(r"(?<![a-z0-9])bank[.-]in(?![a-z0-9])")
+_BANK_IN_HOST_PATTERN = re.compile(r"(?<![a-z0-9])bank[.-]in(?![a-z0-9])")
+_BANK_IN_DOT_PATTERN = re.compile(r"(?<![a-z0-9])bank\.in(?![a-z0-9])")
 
 # Use the bundled Public Suffix List snapshot without making network requests.
 _TLD_EXTRACTOR = tldextract.TLDExtract(
@@ -533,10 +534,12 @@ def check_bank_in_domain(parsed: ParsedUrl) -> Finding | None:
 
 def check_bank_in_spoofing(parsed: ParsedUrl) -> Finding | None:
     """URL-12: Detect 'bank.in' or 'bank-in' spoofing on non-.bank.in domains."""
-    if parsed.hostname.endswith(".bank.in") or parsed.hostname == "bank.in":
+    hostname = parsed.hostname.lower()
+    if hostname.endswith(".bank.in") or hostname == "bank.in":
         return None
-    target_text = f"{parsed.hostname}{parsed.path}".lower()
-    if _BANK_IN_SPOOF_PATTERN.search(target_text):
+    if _BANK_IN_HOST_PATTERN.search(hostname) or _BANK_IN_DOT_PATTERN.search(
+        parsed.path.lower()
+    ):
         return Finding(
             rule_id="URL-12",
             title="Fake .bank.in banking domain",

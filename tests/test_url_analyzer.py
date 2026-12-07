@@ -544,6 +544,7 @@ def test_hdfcbank_redirect_to_bank_in_is_low_risk() -> None:
         "https://sbi.bank.in.secure-login.xyz",
         "https://sbi-bank-in.top",
         "https://secure-sbi-bank-in-login.com",
+        "https://evil.com/redirect/sbi.bank.in/login",
     ],
 )
 def test_url12_bank_in_spoofing_positive(spoofed_url: str) -> None:
@@ -557,8 +558,9 @@ def test_url12_bank_in_spoofing_positive(spoofed_url: str) -> None:
 @pytest.mark.parametrize(
     "benign_url",
     [
+        "https://example.com/best-bank-in-india",
+        "https://example.com/open-account-bank-in-mumbai",
         "https://example.com/bank-interest-rates",
-        "https://example.com/bank-info",
         "https://www.examplebank.in/",
         "https://www.hdfc.bank.in/",
     ],
