@@ -1,6 +1,7 @@
 {
   "PhonePe": {
     "domains": ["phonepe.com"],
+    "related_domains": [],
     "packages": {
       "com.phonepe.app": []
     },
@@ -8,6 +9,7 @@
   },
   "Google Pay": {
     "domains": ["google.com"],
+    "related_domains": [],
     "packages": {
       "com.google.android.apps.nbu.paisa.user": []
     },
@@ -15,6 +17,7 @@
   },
   "Paytm": {
     "domains": ["paytm.com", "paytmbank.com"],
+    "related_domains": [],
     "packages": {
       "net.one97.paytm": []
     },
@@ -22,6 +25,7 @@
   },
   "BHIM": {
     "domains": ["bhimupi.org.in", "npci.org.in"],
+    "related_domains": [],
     "packages": {
       "in.org.npci.upiapp": []
     },
@@ -29,6 +33,7 @@
   },
   "SBI": {
     "domains": ["sbi.co.in", "onlinesbi.sbi"],
+    "related_domains": [],
     "packages": {
       "com.sbi.lotusintouch": []
     },
@@ -36,6 +41,7 @@
   },
   "HDFC Bank": {
     "domains": ["hdfcbank.com"],
+    "related_domains": [],
     "packages": {
       "com.snapwork.hdfc": []
     },
@@ -43,6 +49,7 @@
   },
   "ICICI Bank": {
     "domains": ["icicibank.com"],
+    "related_domains": [],
     "packages": {
       "com.csam.icici.bank.imobile": []
     },
@@ -50,6 +57,7 @@
   },
   "Axis Bank": {
     "domains": ["axisbank.com"],
+    "related_domains": [],
     "packages": {
       "com.axis.mobile": []
     },
@@ -57,6 +65,7 @@
   },
   "Kotak Mahindra Bank": {
     "domains": ["kotak.com"],
+    "related_domains": [],
     "packages": {
       "com.msf.kbank.mobile": []
     },

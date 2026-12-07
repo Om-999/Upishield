@@ -101,6 +101,28 @@ def test_apk02_cert_match_negative() -> None:
         assert check_apk_cert_mismatch(meta) is None
 
 
+def test_apk02_no_reference_hash_returns_zero_point_info() -> None:
+    mock_brands = {
+        "PhonePe": {
+            "packages": {"com.phonepe.app": []},
+            "keywords": ["phonepe"],
+        }
+    }
+    meta = _base_meta(
+        package_name="com.phonepe.app",
+        app_label="PhonePe",
+        cert_sha256_list=["2" * 64],
+    )
+    with patch("engine.apk_analyzer.load_apk_brands_config", return_value=mock_brands):
+        finding = check_apk_cert_mismatch(meta)
+
+    assert finding is not None
+    assert finding.rule_id == "APK-02"
+    assert finding.points == 0
+    assert finding.severity == "low"
+    assert finding.title == "Cannot verify signing certificate (no reference hash available)"
+
+
 # --- APK-03: SMS permissions ---
 
 
@@ -239,17 +261,31 @@ def test_apk10_release_signed_negative() -> None:
 
 def test_apk11_dangerous_permissions_positive() -> None:
     perms = [
-        "android.permission.READ_SMS",
-        "android.permission.RECEIVE_SMS",
-        "android.permission.READ_CONTACTS",
-        "android.permission.READ_CALL_LOG",
         "android.permission.CAMERA",
         "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.READ_PHONE_STATE",
+        "android.permission.CALL_PHONE",
+        "android.permission.READ_EXTERNAL_STORAGE",
     ]
     finding = check_apk_excessive_dangerous_permissions(_base_meta(permissions=perms))
     assert finding is not None
     assert finding.rule_id == "APK-11"
     assert finding.points == 10
+
+
+def test_apk11_excludes_already_scored_permissions() -> None:
+    perms = [
+        "android.permission.READ_SMS",
+        "android.permission.RECEIVE_SMS",
+        "android.permission.SEND_SMS",
+        "android.permission.READ_CONTACTS",
+        "android.permission.READ_CALL_LOG",
+        "android.permission.SYSTEM_ALERT_WINDOW",
+        "android.permission.REQUEST_INSTALL_PACKAGES",
+        "android.permission.CAMERA",
+    ]
+    assert check_apk_excessive_dangerous_permissions(_base_meta(permissions=perms)) is None
 
 
 def test_apk11_few_dangerous_permissions_negative() -> None:

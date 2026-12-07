@@ -96,6 +96,31 @@ def test_url02_brand_in_path_positive() -> None:
     )
     assert finding is not None
     assert finding.rule_id == "URL-02"
+    assert finding.points == 10
+
+
+def test_url02_trusted_platform_path_negative() -> None:
+    url = "https://github.com/phonepe/phonepe-sdk/verify"
+    assert check_brand_in_subdomain_or_path(parse_url(url)) is None
+    result = analyze_url(url)
+    assert result.score < 30
+    assert result.level == "Low risk"
+
+
+@pytest.mark.parametrize(
+    "phishing_url",
+    [
+        "https://sbi.co.in.secure-login.xyz",
+        "https://phonepe-refund.top",
+    ],
+)
+def test_url02_real_phishing_patterns_positive(phishing_url: str) -> None:
+    finding = check_brand_in_subdomain_or_path(parse_url(phishing_url))
+    assert finding is not None
+    assert finding.rule_id == "URL-02"
+    assert finding.points == 25
+    result = analyze_url(phishing_url)
+    assert result.score >= 30
 
 
 def test_url02_official_domain_negative() -> None:

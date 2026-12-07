@@ -77,6 +77,15 @@ _DANGEROUS_PERMISSIONS = {
     "android.permission.READ_MEDIA_VIDEO",
     "android.permission.READ_MEDIA_AUDIO",
 }
+_ALREADY_SCORED_PERMISSIONS = (
+    _SMS_PERMISSIONS
+    | _CONTACTS_CALL_PERMISSIONS
+    | {
+        "android.permission.BIND_ACCESSIBILITY_SERVICE",
+        "android.permission.SYSTEM_ALERT_WINDOW",
+        "android.permission.REQUEST_INSTALL_PACKAGES",
+    }
+)
 DANGEROUS_PERMISSION_THRESHOLD = 6
 
 _BENIGN_HTTP_HOSTS = {
@@ -300,27 +309,39 @@ def check_apk_brand_impersonation(meta: ApkMetadata) -> Finding | None:
 
 
 def check_apk_cert_mismatch(meta: ApkMetadata) -> Finding | None:
-    """APK-02: Official package name with a mismatched signing certificate."""
+    """APK-02: Official package name with a mismatched or unverifiable signing cert."""
     if not meta.package_name:
         return None
 
     brands = load_apk_brands_config()
     for brand_name, info in brands.items():
-        expected_hashes = info["packages"].get(meta.package_name)
-        if expected_hashes:
-            actual = {h.lower() for h in meta.cert_sha256_list}
-            if not (actual & set(expected_hashes)):
-                return Finding(
-                    rule_id="APK-02",
-                    title=f"Tampered {brand_name} app signature",
-                    severity="high",
-                    points=50,
-                    explanation=(
-                        f"This app uses the official {brand_name} package name, "
-                        "but its digital signature does not match the real app. "
-                        "It may be a modified or fake copy."
-                    ),
-                )
+        if meta.package_name not in info["packages"]:
+            continue
+        expected_hashes = info["packages"][meta.package_name]
+        if not expected_hashes:
+            return Finding(
+                rule_id="APK-02",
+                title="Cannot verify signing certificate (no reference hash available)",
+                severity="low",
+                points=0,
+                explanation=(
+                    f"This app uses the official {brand_name} package name, "
+                    "but no reference signing certificate hash is available to verify it."
+                ),
+            )
+        actual = {h.lower() for h in meta.cert_sha256_list}
+        if not (actual & set(expected_hashes)):
+            return Finding(
+                rule_id="APK-02",
+                title=f"Tampered {brand_name} app signature",
+                severity="high",
+                points=50,
+                explanation=(
+                    f"This app uses the official {brand_name} package name, "
+                    "but its digital signature does not match the real app. "
+                    "It may be a modified or fake copy."
+                ),
+            )
     return None
 
 
@@ -485,8 +506,10 @@ def check_apk_debug_or_unsigned(meta: ApkMetadata) -> Finding | None:
 
 
 def check_apk_excessive_dangerous_permissions(meta: ApkMetadata) -> Finding | None:
-    """APK-11: Flag APKs requesting 6 or more dangerous-group permissions."""
-    dangerous = sorted(_DANGEROUS_PERMISSIONS & set(meta.permissions))
+    """APK-11: Flag APKs requesting 6 or more other dangerous-group permissions."""
+    dangerous = sorted(
+        (_DANGEROUS_PERMISSIONS - _ALREADY_SCORED_PERMISSIONS) & set(meta.permissions)
+    )
     if len(dangerous) >= DANGEROUS_PERMISSION_THRESHOLD:
         return Finding(
             rule_id="APK-11",

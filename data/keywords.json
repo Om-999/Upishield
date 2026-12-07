@@ -78,5 +78,11 @@
     "t.ly",
     "clck.ru",
     "lnkd.in"
+  ],
+  "trusted_platforms": [
+    "github.com",
+    "wikipedia.org",
+    "play.google.com",
+    "youtube.com"
   ]
 }

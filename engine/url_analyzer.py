@@ -61,6 +61,9 @@ def load_keywords_config() -> dict[str, list[str]]:
         "scam_keywords": [kw.lower() for kw in data.get("scam_keywords", [])],
         "suspicious_tlds": [tld.lower() for tld in data.get("suspicious_tlds", [])],
         "shorteners": [domain.lower() for domain in data.get("shorteners", [])],
+        "trusted_platforms": [
+            domain.lower() for domain in data.get("trusted_platforms", [])
+        ],
     }
 
 
@@ -69,9 +72,11 @@ def load_brands_config() -> dict[str, dict[str, Any]]:
     """Load official brand domains and keywords from JSON."""
     with BRANDS_FILE.open("r", encoding="utf-8") as handle:
         data = json.load(handle)
+    # TODO: Populate verified sister domains in brands.json "related_domains" (e.g., icicidirect.com, kotakbank.com).
     return {
         brand: {
             "domains": [d.lower() for d in info.get("domains", [])],
+            "related_domains": [d.lower() for d in info.get("related_domains", [])],
             "keywords": [k.lower() for k in info.get("keywords", [])],
         }
         for brand, info in data.items()
@@ -233,6 +238,13 @@ def check_lookalike_domain(parsed: ParsedUrl) -> Finding | None:
     return None
 
 
+def _keyword_matches_tokens(keyword: str, tokens: set[str]) -> bool:
+    """Return True if keyword matches any token exactly or as a >=5-char substring."""
+    return keyword in tokens or (
+        len(keyword) >= 5 and any(keyword in token for token in tokens)
+    )
+
+
 def check_brand_in_subdomain_or_path(parsed: ParsedUrl) -> Finding | None:
     """URL-02: Detect brand names in host or path on non-official domains."""
     if parsed.is_ip or not parsed.registered_domain:
@@ -240,22 +252,24 @@ def check_brand_in_subdomain_or_path(parsed: ParsedUrl) -> Finding | None:
 
     brands = load_brands_config()
     all_official_domains = {
-        domain for info in brands.values() for domain in info["domains"]
+        domain
+        for info in brands.values()
+        for domain in (*info["domains"], *info.get("related_domains", []))
     }
     if parsed.registered_domain in all_official_domains:
         return None
 
-    target_text = f"{parsed.hostname} {parsed.path}".lower()
-    tokens = set(re.findall(r"[a-z0-9]+", target_text))
-    if not tokens:
+    host_tokens = set(re.findall(r"[a-z0-9]+", parsed.hostname.lower()))
+    path_tokens = set(re.findall(r"[a-z0-9]+", parsed.path.lower()))
+    if not host_tokens and not path_tokens:
         return None
+
+    trusted_platforms = set(load_keywords_config()["trusted_platforms"])
+    is_trusted_platform = parsed.registered_domain in trusted_platforms
 
     for brand_name, info in brands.items():
         for keyword in info["keywords"]:
-            matched = keyword in tokens or (
-                len(keyword) >= 5 and any(keyword in token for token in tokens)
-            )
-            if matched:
+            if _keyword_matches_tokens(keyword, host_tokens):
                 return Finding(
                     rule_id="URL-02",
                     title=f"{brand_name} name used on an unofficial website",
@@ -263,6 +277,17 @@ def check_brand_in_subdomain_or_path(parsed: ParsedUrl) -> Finding | None:
                     points=25,
                     explanation=(
                         f"This link mentions {brand_name}, but the actual website "
+                        f"({parsed.registered_domain}) is not an official {brand_name} domain."
+                    ),
+                )
+            if not is_trusted_platform and _keyword_matches_tokens(keyword, path_tokens):
+                return Finding(
+                    rule_id="URL-02",
+                    title=f"{brand_name} name in URL path on an unofficial website",
+                    severity="medium",
+                    points=10,
+                    explanation=(
+                        f"This link mentions {brand_name} in its path, but the website "
                         f"({parsed.registered_domain}) is not an official {brand_name} domain."
                     ),
                 )
