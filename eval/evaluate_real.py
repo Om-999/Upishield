@@ -5,7 +5,7 @@ socket.getaddrinfo and socket.create_connection). Evaluates static URL rules onl
 """
 
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 from contextlib import contextmanager
 import csv
 from datetime import datetime, timezone
@@ -43,6 +43,18 @@ def defang_hostname(url: str) -> str:
     scheme = parsed.scheme.lower()
     defanged_scheme = scheme.replace("http", "hxxp", 1) if scheme else "hxxp"
     return f"{defanged_scheme}://{host.replace('.', '[.]')}"
+
+
+def rewrite_host_only(url: str) -> str:
+    """Rewrite a URL to https://<hostname>/, dropping userinfo, port, path, query, fragment."""
+    raw = url.strip()
+    parsed = urlparse(raw)
+    host = (parsed.hostname or "").strip("[]").lower()
+    if not host:
+        return raw
+    if ":" in host:
+        return f"https://[{host}]/"
+    return f"https://{host}/"
 
 
 def _is_ip_host(url: str) -> bool:
@@ -188,14 +200,17 @@ def compute_headline_recall_breakdown(
 
 def _format_report(
     split: str,
+    view: str,
+    rewritten_count: int,
     evaluated_rows: list[dict[str, Any]],
     threshold: int,
     top_100k_domains: set[str] | None,
 ) -> str:
     """Format console evaluation report without ever printing full phishing URLs."""
     lines: list[str] = [
-        f"=== UPIShield Offline Real-Data Evaluation (split={split}, n={len(evaluated_rows)}) ===",
+        f"=== UPIShield Offline Real-Data Evaluation (split={split}, view={view}, n={len(evaluated_rows)}) ===",
         "Note: Offline mode evaluates static URL rules only (URL-09 WHOIS and redirect rules are disabled).",
+        f"Rewritten URLs (differing from original): {rewritten_count}",
     ]
 
     for thresh in (threshold, SECONDARY_THRESHOLD):
@@ -293,19 +308,21 @@ def _format_report(
             f"  score={item['score']:3d} slice={item['slice']} host={defang_hostname(item['url'])} rules={item['rule_ids']}"
         )
 
-    # False positives (benign plain hostname)
+    # Top 20 hostnames of false positives (benign plain hostname)
     false_positives = [
         r
         for r in evaluated_rows
         if r["label"] == "benign" and r["score"] >= threshold
     ]
+    fp_host_counts = Counter(
+        (urlparse(item["url"]).hostname or "").lower() for item in false_positives
+    )
     lines.append("")
-    lines.append(f"--- False Positives (n={len(false_positives)}) ---")
-    for item in false_positives[:TOP_FN_LIMIT]:
-        host = (urlparse(item["url"]).hostname or "").lower()
-        lines.append(
-            f"  score={item['score']:3d} slice={item['slice']} host={host} rules={item['rule_ids']}"
-        )
+    lines.append(
+        f"--- Top {TOP_FN_LIMIT} False Positive Hostnames (total FP rows={len(false_positives)}, unique hosts={len(fp_host_counts)}) ---"
+    )
+    for host, count in fp_host_counts.most_common(TOP_FN_LIMIT):
+        lines.append(f"  count={count:3d} host={host}")
 
     return "\n".join(lines) + "\n"
 
@@ -316,6 +333,7 @@ def evaluate_real(
     limit: int | None = None,
     final: bool = False,
     force: bool = False,
+    view: str = "full",
     dataset_path: Path = DEFAULT_DATASET_PATH,
     tranco_path: Path = DEFAULT_TRANCO_PATH,
     out_dir: Path = DEFAULT_OUT_DIR,
@@ -323,6 +341,8 @@ def evaluate_real(
     """Run offline evaluation on a single split of dataset.csv."""
     if split not in {"dev", "test"}:
         raise ValueError(f"Invalid split: {split}")
+    if view not in {"full", "host"}:
+        raise ValueError(f"Invalid view: {view}")
 
     marker_path = out_dir / "TEST_RUN_DONE.txt"
     warning_message: str | None = None
@@ -355,15 +375,20 @@ def evaluate_real(
     top_100k_domains = _load_top_100k_domains(tranco_path)
 
     evaluated_rows: list[dict[str, Any]] = []
+    rewritten_count = 0
     with offline_guard():
         for row in split_rows:
-            result = analyze_url(row["url"])
+            orig_url = row["url"]
+            target_url = rewrite_host_only(orig_url) if view == "host" else orig_url
+            if view == "host" and target_url != orig_url:
+                rewritten_count += 1
+            result = analyze_url(target_url)
             rule_points = {f.rule_id: f.points for f in result.findings}
             rule_ids_str = ";".join(f.rule_id for f in result.findings)
             predicted = "phishing" if result.score >= threshold else "benign"
             evaluated_rows.append(
                 {
-                    "url": row["url"],
+                    "url": orig_url,
                     "label": row["label"],
                     "slice": row["slice"],
                     "source": row["source"],
@@ -376,7 +401,7 @@ def evaluate_real(
             )
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    results_csv = out_dir / f"results_{split}.csv"
+    results_csv = out_dir / f"results_{split}_{view}.csv"
     with results_csv.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(
             handle,
@@ -403,13 +428,16 @@ def evaluate_real(
             encoding="utf-8",
         )
 
-    report_text = _format_report(split, evaluated_rows, threshold, top_100k_domains)
+    report_text = _format_report(
+        split, view, rewritten_count, evaluated_rows, threshold, top_100k_domains
+    )
     return {
         "report_text": report_text,
         "results_csv": results_csv,
         "marker_path": marker_path,
         "warning_message": warning_message,
         "evaluated_count": len(evaluated_rows),
+        "rewritten_count": rewritten_count,
     }
 
 
@@ -419,6 +447,7 @@ def main(argv: list[str] | None = None) -> None:
         description="Evaluate UPIShield offline on eval/data_real/dataset.csv."
     )
     parser.add_argument("--split", choices=["dev", "test"], required=True)
+    parser.add_argument("--view", choices=["full", "host"], default="full")
     parser.add_argument("--threshold", type=int, default=30)
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--final", action="store_true")
@@ -435,6 +464,7 @@ def main(argv: list[str] | None = None) -> None:
             limit=args.limit,
             final=args.final,
             force=args.force,
+            view=args.view,
             dataset_path=args.dataset,
             tranco_path=args.tranco,
             out_dir=args.out_dir,

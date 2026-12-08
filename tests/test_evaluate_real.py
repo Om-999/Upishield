@@ -13,6 +13,7 @@ from eval.evaluate_real import (
     evaluate_real,
     main,
     offline_guard,
+    rewrite_host_only,
 )
 
 
@@ -152,15 +153,17 @@ def test_test_once_guard_refuses_second_run_unless_forced(
         ]
     )
     assert (out_dir / "TEST_RUN_DONE.txt").is_file()
-    assert (out_dir / "results_test.csv").is_file()
+    assert (out_dir / "results_test_full.csv").is_file()
 
-    # Second run without --force is refused
+    # Second run without --force (even in host view) is refused
     with pytest.raises(SystemExit) as exc_second:
         main(
             [
                 "--split",
                 "test",
                 "--final",
+                "--view",
+                "host",
                 "--dataset",
                 str(dataset_path),
                 "--tranco",
@@ -245,3 +248,78 @@ def test_three_way_recall_breakdown() -> None:
     assert breakdown["raw_ip"] == {"total": 1, "tp": 1, "recall": 1.0}
     assert breakdown["on_popular_domain"] == {"total": 1, "tp": 0, "recall": 0.0}
     assert breakdown["dedicated_domain"] == {"total": 1, "tp": 1, "recall": 1.0}
+
+
+def test_rewrite_host_only_variants() -> None:
+    assert (
+        rewrite_host_only("http://user:pass@Example.COM:8080/path/a?x=1#frag")
+        == "https://example.com/"
+    )
+    assert rewrite_host_only("http://192.168.1.50:80/kyc") == "https://192.168.1.50/"
+    assert rewrite_host_only("http://[2001:db8::1]:443/login") == "https://[2001:db8::1]/"
+    assert rewrite_host_only("https://already-clean.org/") == "https://already-clean.org/"
+
+
+def test_host_view_identical_scores_and_rewritten_count(tmp_path: Path) -> None:
+    dataset_path = tmp_path / "dataset.csv"
+    tranco_path = tmp_path / "tranco.csv"
+    out_dir = tmp_path / "out"
+    tranco_path.write_text("1,clean.com\n", encoding="utf-8")
+
+    rows = [
+        {
+            "url": "http://sample-host.xyz/kyc?x=1",
+            "label": "phishing",
+            "split": "dev",
+            "source": "phishdb_2026-12-01",
+            "slice": "random",
+            "note": "",
+        },
+        {
+            "url": "https://sample-host.xyz/",
+            "label": "phishing",
+            "split": "dev",
+            "source": "phishdb_2026-12-01",
+            "slice": "random",
+            "note": "",
+        },
+        {
+            "url": "https://clean.com/",
+            "label": "benign",
+            "split": "dev",
+            "source": "tranco_top1k",
+            "slice": "random",
+            "note": "homepage",
+        },
+    ]
+    with dataset_path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(
+            handle, fieldnames=["url", "label", "split", "source", "slice", "note"]
+        )
+        writer.writeheader()
+        writer.writerows(rows)
+
+    res_host = evaluate_real(
+        split="dev",
+        view="host",
+        dataset_path=dataset_path,
+        tranco_path=tranco_path,
+        out_dir=out_dir,
+    )
+    assert "view=host" in res_host["report_text"]
+    assert "Rewritten URLs (differing from original): 1" in res_host["report_text"]
+    assert res_host["results_csv"].name == "results_dev_host.csv"
+
+    with res_host["results_csv"].open("r", encoding="utf-8", newline="") as handle:
+        out_rows = list(csv.DictReader(handle))
+    assert out_rows[0]["score"] == out_rows[1]["score"]
+
+    res_full = evaluate_real(
+        split="dev",
+        view="full",
+        dataset_path=dataset_path,
+        tranco_path=tranco_path,
+        out_dir=out_dir,
+    )
+    assert "view=full" in res_full["report_text"]
+    assert "Rewritten URLs (differing from original): 0" in res_full["report_text"]

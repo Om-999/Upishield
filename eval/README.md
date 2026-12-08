@@ -34,9 +34,11 @@ Outputs:
 - **Dev evaluation (for tuning):**
   ```powershell
   .venv\Scripts\python.exe eval\evaluate_real.py --split dev
+  .venv\Scripts\python.exe eval\evaluate_real.py --split dev --view host
   ```
+  `--view full` (default) evaluates the raw URL; `--view host` rewrites every URL to `https://<hostname>/` (dropping userinfo, port, path, query, and fragment) to remove synthetic benign scheme/path leakage.
 - **Final test evaluation (run once only):**
   ```powershell
   .venv\Scripts\python.exe eval\evaluate_real.py --split test --final
   ```
-  Running `--split test` requires `--final` and writes `eval/data_real/TEST_RUN_DONE.txt`. Subsequent `--split test` runs are refused unless `--force` is passed (which prints a warning that the numbers are invalid for final reporting). Per-row outputs are saved to `eval/data_real/results_<split>.csv`, and console output never prints full phishing URLs.
+  Running `--split test` requires `--final` and writes `eval/data_real/TEST_RUN_DONE.txt`. Both `--view full` and `--view host` share this guard: subsequent `--split test` runs in either view are refused unless `--force` is passed (which prints a warning that the numbers are invalid for final reporting). Per-row outputs are saved to `eval/data_real/results_<split>_<view>.csv`, and console output never prints full phishing URLs.
