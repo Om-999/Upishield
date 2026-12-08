@@ -185,8 +185,8 @@ def test_url04_resolves_and_analyzes_final_url() -> None:
     assert "URL-07" in rule_ids
     assert "URL-08" in rule_ids
     assert result.details["resolved_url"] == "http://45.133.1.50/kyc-update"
-    assert result.score == 55
-    assert result.level == "Suspicious"
+    assert result.score == 60
+    assert result.level == "High risk"
 
 
 def test_url04_handles_network_error_gracefully() -> None:
@@ -226,7 +226,7 @@ def test_url05_raw_ipv4_positive() -> None:
     finding = check_raw_ip(parse_url("http://103.21.244.0/upi"))
     assert finding is not None
     assert finding.rule_id == "URL-05"
-    assert finding.points == 25
+    assert finding.points == 30
 
 
 def test_url05_raw_ipv6_positive() -> None:
@@ -612,3 +612,97 @@ def test_related_domains_exempts_url02_and_flags_unrelated() -> None:
         )
         assert unrelated is not None
         assert unrelated.rule_id == "URL-02"
+
+
+# --- URL-07 boundary tokenization, URL-13, URL-14, and benign thresholds ---
+
+
+def test_url07_hostname_boundary_tokenization_and_exemptions() -> None:
+    res = analyze_url("https://2022kyc.example-site.info")
+    assert any(f.rule_id == "URL-07" for f in res.findings)
+    assert res.score < 30
+
+    res_login = analyze_url("https://login.example-site.info")
+    assert any(f.rule_id == "URL-07" for f in res_login.findings)
+
+    # Exempt official/trusted domains even with scam-like keywords
+    res_google = analyze_url("https://accounts.google.com")
+    assert not any(f.rule_id == "URL-07" for f in res_google.findings)
+
+
+def test_url13_user_hosting_platform_positive_and_negative() -> None:
+    res_web_app = analyze_url("https://kyc-demo123.web.app")
+    u13 = [f for f in res_web_app.findings if f.rule_id == "URL-13"]
+    assert len(u13) == 1
+    assert u13[0].points == 15
+    assert "free website or hosting platform" in u13[0].explanation.lower()
+
+    res_gh_pages = analyze_url("https://user.github.io")
+    assert any(f.rule_id == "URL-13" for f in res_gh_pages.findings)
+    assert res_gh_pages.score < 30
+
+    # Bare platform suffix without user label must not fire URL-13
+    res_bare = analyze_url("https://github.io")
+    assert not any(f.rule_id == "URL-13" for f in res_bare.findings)
+
+
+def test_url14_random_looking_label_positive_and_negative() -> None:
+    res_digits = analyze_url("https://12345.example-host.com")
+    u14 = [f for f in res_digits.findings if f.rule_id == "URL-14"]
+    assert len(u14) == 1
+    assert u14[0].points == 10
+
+    res_mixed = analyze_url("https://ab12cd34ef.example-host.com")
+    assert any(f.rule_id == "URL-14" for f in res_mixed.findings)
+
+    res_cf = analyze_url("https://d111111abcdef8.cloudfront.net")
+    cf_rules = {f.rule_id for f in res_cf.findings}
+    assert {"URL-13", "URL-14"} <= cf_rules
+    assert res_cf.score < 30
+
+    res_clean = analyze_url("https://www.example-host.com")
+    assert not any(f.rule_id == "URL-14" for f in res_clean.findings)
+
+
+@pytest.mark.parametrize(
+    "benign_url",
+    [
+        "https://www.google.com",
+        "https://accounts.google.com",
+        "https://login.microsoftonline.com",
+        "https://github.com",
+        "https://docs.python.org",
+        "https://www.hdfc.bank.in",
+        "https://application.axis.bank.in",
+        "https://user.github.io",
+        "https://d111111abcdef8.cloudfront.net",
+    ],
+)
+def test_well_known_and_hosting_benign_urls_below_30(benign_url: str) -> None:
+    result = analyze_url(benign_url)
+    assert result.score < 30
+    assert result.level == "Low risk"
+
+
+def test_exempt_domains_cannot_reach_30_from_new_rules() -> None:
+    # Trusted platform (github.com) and official domain (hdfcbank.com)
+    for url in (
+        "https://12345.kyc-login.github.com/verify/refund",
+        "https://99999.login.hdfcbank.com/kyc/otp",
+    ):
+        res = analyze_url(url)
+        assert res.score < 30
+        assert not ({f.rule_id for f in res.findings} & {"URL-07", "URL-13", "URL-14"})
+
+    # Related domain from brands.json
+    mock_brands = {
+        "ICICI Bank": {
+            "domains": ["icicibank.com"],
+            "related_domains": ["icicidirect.com"],
+            "keywords": ["icici"],
+        }
+    }
+    with patch("engine.url_analyzer.load_brands_config", return_value=mock_brands):
+        res_rel = analyze_url("https://12345.login.icicidirect.com/verify")
+    assert res_rel.score < 30
+    assert not ({f.rule_id for f in res_rel.findings} & {"URL-07", "URL-13", "URL-14"})

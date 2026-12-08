@@ -25,7 +25,16 @@
     "otp",
     "customer-care",
     "customercare",
-    "helpline"
+    "helpline",
+    "login",
+    "signin",
+    "secure",
+    "account",
+    "accounts",
+    "billing",
+    "auth",
+    "wallet",
+    "upi"
   ],
   "suspicious_tlds": [
     ".xyz",

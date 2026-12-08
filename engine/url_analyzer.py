@@ -39,6 +39,11 @@ _TLD_EXTRACTOR = tldextract.TLDExtract(
     suffix_list_urls=(),
     extra_suffixes=["bank.in"],
 )
+_PRIVATE_TLD_EXTRACTOR = tldextract.TLDExtract(
+    suffix_list_urls=(),
+    extra_suffixes=["bank.in"],
+    include_psl_private_domains=True,
+)
 
 
 @dataclass(frozen=True)
@@ -86,6 +91,22 @@ def load_brands_config() -> dict[str, dict[str, Any]]:
         }
         for brand, info in data.items()
     }
+
+
+def _is_exempt_domain(parsed: ParsedUrl) -> bool:
+    """Return True if registered_domain is an official, related, or trusted domain."""
+    if not parsed.registered_domain:
+        return False
+    trusted_platforms = set(load_keywords_config()["trusted_platforms"])
+    if parsed.registered_domain in trusted_platforms:
+        return True
+    brands = load_brands_config()
+    official_domains = {
+        domain
+        for info in brands.values()
+        for domain in (*info["domains"], *info.get("related_domains", []))
+    }
+    return parsed.registered_domain in official_domains
 
 
 def _is_ip_address(hostname: str) -> bool:
@@ -348,7 +369,7 @@ def check_raw_ip(parsed: ParsedUrl) -> Finding | None:
             rule_id="URL-05",
             title="Raw IP address instead of a website name",
             severity="high",
-            points=25,
+            points=30,
             explanation=(
                 "This link uses a raw numeric IP address instead of a normal "
                 "website name, which is a common sign of a scam site."
@@ -382,9 +403,15 @@ def check_suspicious_tld(parsed: ParsedUrl) -> Finding | None:
 
 def check_scam_keywords(parsed: ParsedUrl) -> Finding | None:
     """URL-07: Detect common phishing and urgency keywords in the URL."""
+    if _is_exempt_domain(parsed):
+        return None
+
     keywords = load_keywords_config()["scam_keywords"]
-    searchable = f"{parsed.hostname}{parsed.path}?{parsed.query}".lower()
-    tokens = set(re.findall(r"[a-z0-9]+", searchable))
+    host_tokens = set(re.findall(r"[a-z]+|[0-9]+", parsed.hostname.lower()))
+    path_query = f"{parsed.path}?{parsed.query}".lower()
+    path_tokens = set(re.findall(r"[a-z0-9]+", path_query))
+    tokens = host_tokens | path_tokens
+    searchable = f"{parsed.hostname}{path_query}".lower()
 
     matched: list[str] = []
     for keyword in keywords:
@@ -554,6 +581,63 @@ def check_bank_in_spoofing(parsed: ParsedUrl) -> Finding | None:
     return None
 
 
+def check_user_hosting_platform(parsed: ParsedUrl) -> Finding | None:
+    """URL-13: Detect pages hosted under a private PSL user-hosting suffix."""
+    if parsed.is_ip or not parsed.hostname or _is_exempt_domain(parsed):
+        return None
+    ext = _PRIVATE_TLD_EXTRACTOR(parsed.hostname)
+    if ext.is_private and ext.domain:
+        return Finding(
+            rule_id="URL-13",
+            title="Hosted on a free or user-hosting platform",
+            severity="medium",
+            points=15,
+            explanation=(
+                "This page is hosted on a free website or hosting platform "
+                "where anyone can create pages."
+            ),
+        )
+    return None
+
+
+def check_random_looking_label(parsed: ParsedUrl) -> Finding | None:
+    """URL-14: Detect random-looking numeric or alphanumeric hostname labels."""
+    if parsed.is_ip or not parsed.hostname or _is_exempt_domain(parsed):
+        return None
+
+    host_labels = parsed.hostname.lower().split(".")
+    if parsed.suffix:
+        suffix_parts = len(parsed.suffix.split("."))
+        candidate_labels = host_labels[:-suffix_parts]
+    else:
+        candidate_labels = host_labels
+
+    for label in candidate_labels:
+        if not label or label == "www":
+            continue
+        is_all_digits = label.isdigit() and len(label) >= 5
+        digit_count = sum(1 for ch in label if ch.isdigit())
+        letter_count = sum(1 for ch in label if ch.isalpha())
+        is_mixed_random = (
+            len(label) >= 8
+            and letter_count > 0
+            and digit_count > 0
+            and (digit_count / len(label)) >= 0.3
+        )
+        if is_all_digits or is_mixed_random:
+            return Finding(
+                rule_id="URL-14",
+                title="Random-looking web address label",
+                severity="low",
+                points=10,
+                explanation=(
+                    "This web address contains an unusual numeric or "
+                    "machine-generated label, which is common in temporary scam links."
+                ),
+            )
+    return None
+
+
 URL_RULES: list[Callable[[ParsedUrl], Finding | None]] = [
     check_lookalike_domain,
     check_brand_in_subdomain_or_path,
@@ -567,6 +651,8 @@ URL_RULES: list[Callable[[ParsedUrl], Finding | None]] = [
     check_apk_download,
     check_bank_in_domain,
     check_bank_in_spoofing,
+    check_user_hosting_platform,
+    check_random_looking_label,
 ]
 
 

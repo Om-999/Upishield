@@ -92,7 +92,7 @@ Each rule = one small function returning `Finding | None`. Each module keeps a r
 | URL-02 | Brand name appears in subdomain/path but registered domain is not official | 25 |
 | URL-03 | Punycode / IDN homograph (`xn--`) | 30 |
 | URL-04 | URL shortener (also resolve and analyze the final URL) | 10 |
-| URL-05 | Raw IP address as host | 25 |
+| URL-05 | Raw IP address as host | 30 |
 | URL-06 | Suspicious TLD (.xyz, .top, .click, ...) | 10 |
 | URL-07 | Scam keywords in URL (kyc, verify, refund, reward, blocked, update ...) | 10 |
 | URL-08 | No HTTPS | 10 |
@@ -100,6 +100,8 @@ Each rule = one small function returning `Finding | None`. Each module keeps a r
 | URL-10 | More than 3 redirects | 10 |
 | URL-11 | Link points to an `.apk` download | 25 |
 | URL-12 | `.bank.in` or `bank-in` spoofing on a non-`.bank.in` domain | 30 |
+| URL-13 | Hosted on a private PSL user-hosting platform | 15 |
+| URL-14 | Random-looking label in hostname (all-digits ≥5 or mixed ≥8 with ≥30% digits) | 10 |
 
 Network rules: timeout 5 s, follow at most 5 redirects manually, never download or execute response bodies.
 
