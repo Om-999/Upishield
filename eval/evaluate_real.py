@@ -1,0 +1,450 @@
+"""Offline evaluation script for UPIShield on eval/data_real/dataset.csv.
+
+Makes ZERO network calls (stubs redirect resolution and WHOIS, and blocks
+socket.getaddrinfo and socket.create_connection). Evaluates static URL rules only.
+"""
+
+import argparse
+from collections import defaultdict
+from contextlib import contextmanager
+import csv
+from datetime import datetime, timezone
+import ipaddress
+from pathlib import Path
+import socket
+import sys
+from types import SimpleNamespace
+from typing import Any, Iterator
+from unittest.mock import patch
+from urllib.parse import urlparse
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from engine.url_analyzer import analyze_url
+from eval.build_dataset import registered_domain
+
+DEFAULT_DATASET_PATH = PROJECT_ROOT / "eval" / "data_real" / "dataset.csv"
+DEFAULT_TRANCO_PATH = PROJECT_ROOT / "eval" / "raw" / "tranco.csv"
+DEFAULT_OUT_DIR = PROJECT_ROOT / "eval" / "data_real"
+
+POPULAR_TRANCO_MAX_RANK = 100_000
+SECONDARY_THRESHOLD = 60
+TOP_FN_LIMIT = 20
+
+
+def defang_hostname(url: str) -> str:
+    """Return a defanged hostname (e.g. evil[.]example[.]com) without path/query."""
+    parsed = urlparse(url.strip())
+    host = (parsed.hostname or "").strip("[]").lower()
+    if not host:
+        return "[invalid-host]"
+    scheme = parsed.scheme.lower()
+    defanged_scheme = scheme.replace("http", "hxxp", 1) if scheme else "hxxp"
+    return f"{defanged_scheme}://{host.replace('.', '[.]')}"
+
+
+def _is_ip_host(url: str) -> bool:
+    parsed = urlparse(url.strip())
+    host = (parsed.hostname or "").strip("[]")
+    if not host:
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
+@contextmanager
+def offline_guard() -> Iterator[None]:
+    """Block all network/socket calls and stub URL redirect/WHOIS lookups."""
+
+    def _blocked_socket(*_args: Any, **_kwargs: Any) -> Any:
+        raise OSError("Network access is blocked in offline evaluation mode.")
+
+    def _stub_redirects(
+        url: str,
+    ) -> tuple[str | None, list[str], str | None, str | None]:
+        return None, [url], "Offline mode: redirect resolution skipped.", None
+
+    unavailable_whois = SimpleNamespace(creation_date=None)
+
+    with (
+        patch("socket.getaddrinfo", side_effect=_blocked_socket),
+        patch("socket.create_connection", side_effect=_blocked_socket),
+        patch("engine.url_analyzer.resolve_url_redirects", side_effect=_stub_redirects),
+        patch("engine.url_analyzer.whois.whois", return_value=unavailable_whois),
+    ):
+        yield
+
+
+def compute_detailed_metrics(
+    y_true: list[int], y_pred: list[int]
+) -> dict[str, Any]:
+    """Compute confusion matrix, precision, recall, F1, accuracy, FPR, and FP/1000."""
+    if len(y_true) != len(y_pred):
+        raise ValueError("y_true and y_pred must have the same length.")
+
+    tp = sum(1 for t, p in zip(y_true, y_pred) if t == 1 and p == 1)
+    fp = sum(1 for t, p in zip(y_true, y_pred) if t == 0 and p == 1)
+    tn = sum(1 for t, p in zip(y_true, y_pred) if t == 0 and p == 0)
+    fn = sum(1 for t, p in zip(y_true, y_pred) if t == 1 and p == 0)
+
+    total = len(y_true)
+    negatives = fp + tn
+    positives = tp + fn
+
+    precision = tp / (tp + fp) if (tp + fp) > 0 else 0.0
+    recall = tp / positives if positives > 0 else 0.0
+    f1 = (
+        2 * precision * recall / (precision + recall)
+        if (precision + recall) > 0
+        else 0.0
+    )
+    accuracy = (tp + tn) / total if total > 0 else 0.0
+    fpr = fp / negatives if negatives > 0 else 0.0
+    fp_per_1000 = fpr * 1000.0
+
+    return {
+        "total": total,
+        "positives": positives,
+        "negatives": negatives,
+        "tp": tp,
+        "fp": fp,
+        "tn": tn,
+        "fn": fn,
+        "precision": precision,
+        "recall": recall,
+        "f1": f1,
+        "accuracy": accuracy,
+        "fpr": fpr,
+        "fp_per_1000": fp_per_1000,
+    }
+
+
+def _load_top_100k_domains(tranco_path: Path) -> set[str] | None:
+    """Load registered domains ranked <= 100,000 from tranco.csv, or None if missing."""
+    if not tranco_path.is_file():
+        return None
+    domains: set[str] = set()
+    with tranco_path.open("r", encoding="utf-8", errors="replace") as handle:
+        for raw_line in handle:
+            line = raw_line.strip()
+            if not line:
+                continue
+            parts = line.split(",", 1)
+            if len(parts) != 2:
+                continue
+            try:
+                rank = int(parts[0].strip())
+            except ValueError:
+                continue
+            if 1 <= rank <= POPULAR_TRANCO_MAX_RANK:
+                dom = registered_domain(f"https://{parts[1].strip()}/")
+                if dom:
+                    domains.add(dom)
+    return domains
+
+
+def compute_headline_recall_breakdown(
+    evaluated_rows: list[dict[str, Any]],
+    top_100k_domains: set[str] | None,
+    threshold: int,
+) -> dict[str, dict[str, Any]]:
+    """Break down headline phishing recall into raw_ip, on_popular_domain, dedicated_domain."""
+    groups: dict[str, list[dict[str, Any]]] = {
+        "raw_ip": [],
+        "on_popular_domain": [],
+        "dedicated_domain": [],
+    }
+
+    for row in evaluated_rows:
+        if row["slice"] != "random" or row["label"] != "phishing":
+            continue
+        if _is_ip_host(row["url"]):
+            groups["raw_ip"].append(row)
+        elif top_100k_domains is not None and (
+            registered_domain(row["url"]) in top_100k_domains
+        ):
+            groups["on_popular_domain"].append(row)
+        else:
+            groups["dedicated_domain"].append(row)
+
+    breakdown: dict[str, dict[str, Any]] = {}
+    for name, items in groups.items():
+        if name == "on_popular_domain" and top_100k_domains is None:
+            continue
+        total = len(items)
+        tp = sum(1 for item in items if item["score"] >= threshold)
+        breakdown[name] = {
+            "total": total,
+            "tp": tp,
+            "recall": (tp / total) if total > 0 else 0.0,
+        }
+    return breakdown
+
+
+def _format_report(
+    split: str,
+    evaluated_rows: list[dict[str, Any]],
+    threshold: int,
+    top_100k_domains: set[str] | None,
+) -> str:
+    """Format console evaluation report without ever printing full phishing URLs."""
+    lines: list[str] = [
+        f"=== UPIShield Offline Real-Data Evaluation (split={split}, n={len(evaluated_rows)}) ===",
+        "Note: Offline mode evaluates static URL rules only (URL-09 WHOIS and redirect rules are disabled).",
+    ]
+
+    for thresh in (threshold, SECONDARY_THRESHOLD):
+        lines.append("")
+        lines.append(f"--- Threshold >= {thresh} ---")
+        random_rows = [r for r in evaluated_rows if r["slice"] == "random"]
+        m_rand = compute_detailed_metrics(
+            [1 if r["label"] == "phishing" else 0 for r in random_rows],
+            [1 if r["score"] >= thresh else 0 for r in random_rows],
+        )
+        lines.append(
+            f"[HEADLINE slice=random] (n={m_rand['total']}, phish={m_rand['positives']}, benign={m_rand['negatives']})"
+        )
+        lines.append(
+            f"  TP={m_rand['tp']} FP={m_rand['fp']} FN={m_rand['fn']} TN={m_rand['tn']} | "
+            f"Precision={m_rand['precision']:.3f} Recall={m_rand['recall']:.3f} "
+            f"F1={m_rand['f1']:.3f} Accuracy={m_rand['accuracy']:.3f} "
+            f"FPR={m_rand['fpr']:.4f} FP/1000={m_rand['fp_per_1000']:.2f}"
+        )
+
+        kw_rows = [r for r in evaluated_rows if r["slice"] == "india_keyword"]
+        if kw_rows:
+            m_kw = compute_detailed_metrics(
+                [1 if r["label"] == "phishing" else 0 for r in kw_rows],
+                [1 if r["score"] >= thresh else 0 for r in kw_rows],
+            )
+            lines.append(
+                f"[slice=india_keyword] (n={m_kw['total']}, phish={m_kw['positives']}) "
+                f"TP={m_kw['tp']} FN={m_kw['fn']} Recall={m_kw['recall']:.3f}"
+            )
+
+        hm_rows = [r for r in evaluated_rows if r["slice"] == "india_handmade"]
+        if hm_rows:
+            m_hm = compute_detailed_metrics(
+                [1 if r["label"] == "phishing" else 0 for r in hm_rows],
+                [1 if r["score"] >= thresh else 0 for r in hm_rows],
+            )
+            lines.append(
+                f"[slice=india_handmade] (n={m_hm['total']}, benign={m_hm['negatives']}) "
+                f"FP={m_hm['fp']} TN={m_hm['tn']} FPR={m_hm['fpr']:.4f} FP/1000={m_hm['fp_per_1000']:.2f}"
+            )
+
+    # Three-way recall breakdown at primary threshold
+    lines.append("")
+    lines.append(f"--- Headline Phishing Recall Breakdown (threshold >= {threshold}) ---")
+    if top_100k_domains is None:
+        lines.append("Note: tranco.csv not found; skipping on_popular_domain split.")
+    breakdown = compute_headline_recall_breakdown(
+        evaluated_rows, top_100k_domains, threshold
+    )
+    for group_name, stats in breakdown.items():
+        lines.append(
+            f"  {group_name:18s}: TP={stats['tp']:3d} / {stats['total']:3d} (Recall={stats['recall']:.3f})"
+        )
+
+    # Per-rule table
+    lines.append("")
+    lines.append("--- Per-Rule Firing Table ---")
+    rule_stats: dict[str, dict[str, int]] = defaultdict(
+        lambda: {"phish_n": 0, "benign_n": 0, "phish_pts": 0, "benign_pts": 0}
+    )
+    for row in evaluated_rows:
+        is_phish = row["label"] == "phishing"
+        for rid, pts in row["rule_points"].items():
+            if is_phish:
+                rule_stats[rid]["phish_n"] += 1
+                rule_stats[rid]["phish_pts"] += pts
+            else:
+                rule_stats[rid]["benign_n"] += 1
+                rule_stats[rid]["benign_pts"] += pts
+
+    lines.append(
+        f"  {'Rule':10s} {'PhishN':>7s} {'PhishPts':>9s} {'BenignN':>8s} {'BenignPts':>10s}"
+    )
+    for rid in sorted(rule_stats):
+        st = rule_stats[rid]
+        lines.append(
+            f"  {rid:10s} {st['phish_n']:7d} {st['phish_pts']:9d} "
+            f"{st['benign_n']:8d} {st['benign_pts']:10d}"
+        )
+
+    # Top 20 false negatives (defanged hostname only!)
+    false_negatives = [
+        r
+        for r in evaluated_rows
+        if r["label"] == "phishing" and r["score"] < threshold
+    ]
+    false_negatives.sort(key=lambda r: (r["score"], r["slice"]))
+    lines.append("")
+    lines.append(
+        f"--- Top {TOP_FN_LIMIT} False Negatives (showing {min(TOP_FN_LIMIT, len(false_negatives))} of {len(false_negatives)}) ---"
+    )
+    for item in false_negatives[:TOP_FN_LIMIT]:
+        lines.append(
+            f"  score={item['score']:3d} slice={item['slice']} host={defang_hostname(item['url'])} rules={item['rule_ids']}"
+        )
+
+    # False positives (benign plain hostname)
+    false_positives = [
+        r
+        for r in evaluated_rows
+        if r["label"] == "benign" and r["score"] >= threshold
+    ]
+    lines.append("")
+    lines.append(f"--- False Positives (n={len(false_positives)}) ---")
+    for item in false_positives[:TOP_FN_LIMIT]:
+        host = (urlparse(item["url"]).hostname or "").lower()
+        lines.append(
+            f"  score={item['score']:3d} slice={item['slice']} host={host} rules={item['rule_ids']}"
+        )
+
+    return "\n".join(lines) + "\n"
+
+
+def evaluate_real(
+    split: str,
+    threshold: int = 30,
+    limit: int | None = None,
+    final: bool = False,
+    force: bool = False,
+    dataset_path: Path = DEFAULT_DATASET_PATH,
+    tranco_path: Path = DEFAULT_TRANCO_PATH,
+    out_dir: Path = DEFAULT_OUT_DIR,
+) -> dict[str, Any]:
+    """Run offline evaluation on a single split of dataset.csv."""
+    if split not in {"dev", "test"}:
+        raise ValueError(f"Invalid split: {split}")
+
+    marker_path = out_dir / "TEST_RUN_DONE.txt"
+    warning_message: str | None = None
+    if split == "test":
+        if not final:
+            raise ValueError("Running --split test requires the --final flag.")
+        if marker_path.exists() and not force:
+            raise RuntimeError(
+                f"Test evaluation already ran ({marker_path}). "
+                "Refusing to re-run without --force."
+            )
+        if marker_path.exists() and force:
+            warning_message = (
+                "WARNING: --force used on --split test after TEST_RUN_DONE.txt exists. "
+                "These test metrics are invalid for final reporting."
+            )
+            print(warning_message, file=sys.stderr)
+
+    if not dataset_path.is_file():
+        raise FileNotFoundError(f"Dataset file not found: {dataset_path}")
+
+    with dataset_path.open("r", encoding="utf-8", newline="") as handle:
+        split_rows = [
+            row for row in csv.DictReader(handle) if row.get("split") == split
+        ]
+
+    if limit is not None:
+        split_rows = split_rows[:limit]
+
+    top_100k_domains = _load_top_100k_domains(tranco_path)
+
+    evaluated_rows: list[dict[str, Any]] = []
+    with offline_guard():
+        for row in split_rows:
+            result = analyze_url(row["url"])
+            rule_points = {f.rule_id: f.points for f in result.findings}
+            rule_ids_str = ";".join(f.rule_id for f in result.findings)
+            predicted = "phishing" if result.score >= threshold else "benign"
+            evaluated_rows.append(
+                {
+                    "url": row["url"],
+                    "label": row["label"],
+                    "slice": row["slice"],
+                    "source": row["source"],
+                    "score": result.score,
+                    "level": result.level,
+                    "rule_ids": rule_ids_str,
+                    "predicted": predicted,
+                    "rule_points": rule_points,
+                }
+            )
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    results_csv = out_dir / f"results_{split}.csv"
+    with results_csv.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(
+            handle,
+            fieldnames=[
+                "url",
+                "label",
+                "slice",
+                "source",
+                "score",
+                "level",
+                "rule_ids",
+                "predicted",
+            ],
+        )
+        writer.writeheader()
+        for item in evaluated_rows:
+            writer.writerow(
+                {k: item[k] for k in writer.fieldnames}  # type: ignore[arg-type]
+            )
+
+    if split == "test":
+        marker_path.write_text(
+            f"completed_at_utc={datetime.now(timezone.utc).isoformat()}\n",
+            encoding="utf-8",
+        )
+
+    report_text = _format_report(split, evaluated_rows, threshold, top_100k_domains)
+    return {
+        "report_text": report_text,
+        "results_csv": results_csv,
+        "marker_path": marker_path,
+        "warning_message": warning_message,
+        "evaluated_count": len(evaluated_rows),
+    }
+
+
+def main(argv: list[str] | None = None) -> None:
+    """CLI entry point for offline real-data evaluation."""
+    parser = argparse.ArgumentParser(
+        description="Evaluate UPIShield offline on eval/data_real/dataset.csv."
+    )
+    parser.add_argument("--split", choices=["dev", "test"], required=True)
+    parser.add_argument("--threshold", type=int, default=30)
+    parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument("--final", action="store_true")
+    parser.add_argument("--force", action="store_true")
+    parser.add_argument("--dataset", type=Path, default=DEFAULT_DATASET_PATH)
+    parser.add_argument("--tranco", type=Path, default=DEFAULT_TRANCO_PATH)
+    parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
+    args = parser.parse_args(argv)
+
+    try:
+        res = evaluate_real(
+            split=args.split,
+            threshold=args.threshold,
+            limit=args.limit,
+            final=args.final,
+            force=args.force,
+            dataset_path=args.dataset,
+            tranco_path=args.tranco,
+            out_dir=args.out_dir,
+        )
+    except Exception as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+    print(res["report_text"], end="")
+
+
+if __name__ == "__main__":
+    main()

@@ -27,3 +27,16 @@ Then run from the repository root:
 Outputs:
 - `eval/data_real/dataset.csv` (`url,label,split,source,slice,note`)
 - `eval/data_real/summary.txt` (counts per split/label/slice/source, duplicates removed, skipped lines, conflict domains, top-100k phishing count, and target shortfalls)
+
+## Running Offline Evaluation (`eval/evaluate_real.py`)
+`eval/evaluate_real.py` runs strictly **offline** (it stubs redirect resolution and WHOIS lookups and blocks `socket.getaddrinfo` / `socket.create_connection`). Because live network lookups are disabled, **only static URL rules are evaluated** (`URL-09` domain age and redirect-based rules are not evaluated).
+
+- **Dev evaluation (for tuning):**
+  ```powershell
+  .venv\Scripts\python.exe eval\evaluate_real.py --split dev
+  ```
+- **Final test evaluation (run once only):**
+  ```powershell
+  .venv\Scripts\python.exe eval\evaluate_real.py --split test --final
+  ```
+  Running `--split test` requires `--final` and writes `eval/data_real/TEST_RUN_DONE.txt`. Subsequent `--split test` runs are refused unless `--force` is passed (which prints a warning that the numbers are invalid for final reporting). Per-row outputs are saved to `eval/data_real/results_<split>.csv`, and console output never prints full phishing URLs.
