@@ -1,5 +1,6 @@
-﻿=== UPIShield Offline Real-Data Evaluation (split=dev, n=539) ===
+﻿=== UPIShield Offline Real-Data Evaluation (split=dev, view=full, n=539) ===
 Note: Offline mode evaluates static URL rules only (URL-09 WHOIS and redirect rules are disabled).
+Rewritten URLs (differing from original): 0
 
 --- Threshold >= 30 ---
 [HEADLINE slice=random] (n=498, phish=150, benign=348)
@@ -28,25 +29,5 @@ Note: Offline mode evaluates static URL rules only (URL-09 WHOIS and redirect ru
   URL-09         146         0      370          0
 
 --- Top 20 False Negatives (showing 20 of 146) ---
-  score=  0 slice=india_keyword host=hxxps://janatarcrime[.]com rules=URL-09
-  score=  0 slice=random host=hxxps://wchallenger[.]net rules=URL-09
-  score=  0 slice=random host=hxxps://safetybao[.]com rules=URL-09
-  score=  0 slice=random host=hxxps://imagizer[.]imageshack[.]com rules=URL-09
-  score=  0 slice=random host=hxxps://hotelroyale[.]ro rules=URL-09
-  score=  0 slice=random host=hxxps://csu[.]dqd[.]mybluehost[.]me rules=URL-09
-  score=  0 slice=random host=hxxps://graficasutileza[.]com[.]br rules=URL-09
-  score=  0 slice=random host=hxxps://wave-eg[.]com rules=URL-09
-  score=  0 slice=random host=hxxps://ggamechallanger[.]world rules=URL-09
-  score=  0 slice=random host=hxxps://bursaparkeustasi[.]com rules=URL-09
-  score=  0 slice=random host=hxxps://faceit[.]auth-victoryhub[.]com rules=URL-09
-  score=  0 slice=random host=hxxps://imagizer[.]imageshack[.]com rules=URL-09
-  score= 10 slice=india_keyword host=hxxp://5oi4f[.]luckycavalierspaniels[.]com rules=URL-08;URL-09
-  score= 10 slice=india_keyword host=hxxp://accountsbilling-ee[.]com rules=URL-08;URL-09
-  score= 10 slice=india_keyword host=hxxp://265453[.]desentupidoraemjoinvillesc[.]com[.]br rules=URL-08;URL-09
-  score= 10 slice=india_keyword host=hxxp://academy[.]axisministries[.]org rules=URL-08;URL-09
-  score= 10 slice=india_keyword host=hxxps://kyc-bltflyer[.]web[.]app rules=URL-07;URL-09
-  score= 10 slice=india_keyword host=hxxp://3b0013b001[.]novamaxis[.]com rules=URL-08;URL-09
-  score= 10 slice=india_keyword host=hxxp://allnewboaupinf[.]com rules=URL-08;URL-09
-  score= 10 slice=india_keyword host=hxxp://822913[.]desentupidoraemjoinvillesc[.]com[.]br rules=URL-08;URL-09
 
---- False Positives (n=0) ---
+--- Top 20 False Positive Hostnames (total FP rows=0, unique hosts=0) ---
