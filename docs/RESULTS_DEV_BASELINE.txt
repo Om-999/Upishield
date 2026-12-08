@@ -1,0 +1,52 @@
+﻿=== UPIShield Offline Real-Data Evaluation (split=dev, n=539) ===
+Note: Offline mode evaluates static URL rules only (URL-09 WHOIS and redirect rules are disabled).
+
+--- Threshold >= 30 ---
+[HEADLINE slice=random] (n=498, phish=150, benign=348)
+  TP=23 FP=0 FN=127 TN=348 | Precision=1.000 Recall=0.153 F1=0.266 Accuracy=0.745 FPR=0.0000 FP/1000=0.00
+[slice=india_keyword] (n=19, phish=19) TP=0 FN=19 Recall=0.000
+[slice=india_handmade] (n=22, benign=22) FP=0 TN=22 FPR=0.0000 FP/1000=0.00
+
+--- Threshold >= 60 ---
+[HEADLINE slice=random] (n=498, phish=150, benign=348)
+  TP=0 FP=0 FN=150 TN=348 | Precision=0.000 Recall=0.000 F1=0.000 Accuracy=0.699 FPR=0.0000 FP/1000=0.00
+[slice=india_keyword] (n=19, phish=19) TP=0 FN=19 Recall=0.000
+[slice=india_handmade] (n=22, benign=22) FP=0 TN=22 FPR=0.0000 FP/1000=0.00
+
+--- Headline Phishing Recall Breakdown (threshold >= 30) ---
+  raw_ip            : TP= 23 /  23 (Recall=1.000)
+  on_popular_domain : TP=  0 /  28 (Recall=0.000)
+  dedicated_domain  : TP=  0 /  99 (Recall=0.000)
+
+--- Per-Rule Firing Table ---
+  Rule        PhishN  PhishPts  BenignN  BenignPts
+  BANK-IN          0         0        4          0
+  URL-05          23       575        0          0
+  URL-06          18       180        2         20
+  URL-07           4        40        2         20
+  URL-08         153      1530        0          0
+  URL-09         146         0      370          0
+
+--- Top 20 False Negatives (showing 20 of 146) ---
+  score=  0 slice=india_keyword host=hxxps://janatarcrime[.]com rules=URL-09
+  score=  0 slice=random host=hxxps://wchallenger[.]net rules=URL-09
+  score=  0 slice=random host=hxxps://safetybao[.]com rules=URL-09
+  score=  0 slice=random host=hxxps://imagizer[.]imageshack[.]com rules=URL-09
+  score=  0 slice=random host=hxxps://hotelroyale[.]ro rules=URL-09
+  score=  0 slice=random host=hxxps://csu[.]dqd[.]mybluehost[.]me rules=URL-09
+  score=  0 slice=random host=hxxps://graficasutileza[.]com[.]br rules=URL-09
+  score=  0 slice=random host=hxxps://wave-eg[.]com rules=URL-09
+  score=  0 slice=random host=hxxps://ggamechallanger[.]world rules=URL-09
+  score=  0 slice=random host=hxxps://bursaparkeustasi[.]com rules=URL-09
+  score=  0 slice=random host=hxxps://faceit[.]auth-victoryhub[.]com rules=URL-09
+  score=  0 slice=random host=hxxps://imagizer[.]imageshack[.]com rules=URL-09
+  score= 10 slice=india_keyword host=hxxp://5oi4f[.]luckycavalierspaniels[.]com rules=URL-08;URL-09
+  score= 10 slice=india_keyword host=hxxp://accountsbilling-ee[.]com rules=URL-08;URL-09
+  score= 10 slice=india_keyword host=hxxp://265453[.]desentupidoraemjoinvillesc[.]com[.]br rules=URL-08;URL-09
+  score= 10 slice=india_keyword host=hxxp://academy[.]axisministries[.]org rules=URL-08;URL-09
+  score= 10 slice=india_keyword host=hxxps://kyc-bltflyer[.]web[.]app rules=URL-07;URL-09
+  score= 10 slice=india_keyword host=hxxp://3b0013b001[.]novamaxis[.]com rules=URL-08;URL-09
+  score= 10 slice=india_keyword host=hxxp://allnewboaupinf[.]com rules=URL-08;URL-09
+  score= 10 slice=india_keyword host=hxxp://822913[.]desentupidoraemjoinvillesc[.]com[.]br rules=URL-08;URL-09
+
+--- False Positives (n=0) ---
