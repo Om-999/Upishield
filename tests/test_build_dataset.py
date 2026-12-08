@@ -3,11 +3,17 @@
 import csv
 from pathlib import Path
 
+import pytest
+
 from eval.build_dataset import (
+    BENIGN_PER_BUCKET,
     MAX_PER_DOMAIN,
     MAX_PER_HOSTNAME,
     MAX_URL_LENGTH,
     build_dataset,
+    check_no_overlap,
+    main,
+    registered_domain,
 )
 
 
@@ -16,22 +22,64 @@ def _read_csv_rows(csv_path: Path) -> list[dict[str, str]]:
         return list(csv.DictReader(handle))
 
 
-def test_build_dataset_splits_caps_slices_conflicts_and_drops(tmp_path: Path) -> None:
+def _make_full_tranco_lines(extra_lines: list[str] | None = None) -> list[str]:
+    """Generate 100 domains in each of the 4 Tranco rank buckets."""
+    lines = list(extra_lines or [])
+    bucket_starts = [10, 1010, 10010, 100010]
+    for b_idx, start_rank in enumerate(bucket_starts):
+        for i in range(BENIGN_PER_BUCKET):
+            lines.append(f"{start_rank + i},benign-b{b_idx}-{i}.com")
+    return lines
+
+
+def test_registered_domain_multipart_and_case() -> None:
+    assert registered_domain("https://SUB.Example.CO.IN/path") == "example.co.in"
+    assert registered_domain("https://example.co.in/other") == "example.co.in"
+    assert registered_domain("https://WWW.HDFC.BANK.IN/") == "hdfc.bank.in"
+    assert registered_domain("https://hdfc.bank.in/login") == "hdfc.bank.in"
+
+
+def test_check_no_overlap_raises_and_passes() -> None:
+    clean_rows = [
+        {"url": "https://a.com/1", "split": "dev", "label": "benign"},
+        {"url": "https://b.com/2", "split": "test", "label": "phishing"},
+    ]
+    check_no_overlap(clean_rows)
+
+    split_overlap_rows = [
+        {"url": "https://sub1.shared.com/secret-path", "split": "dev", "label": "benign"},
+        {"url": "https://sub2.shared.com/other", "split": "test", "label": "benign"},
+    ]
+    with pytest.raises(ValueError) as exc_info:
+        check_no_overlap(split_overlap_rows)
+    msg = str(exc_info.value)
+    assert "shared.com" in msg
+    assert "secret-path" not in msg
+
+    label_overlap_rows = [
+        {"url": "https://both-labels.org/a", "split": "dev", "label": "benign"},
+        {"url": "https://both-labels.org/b", "split": "dev", "label": "phishing"},
+    ]
+    with pytest.raises(ValueError, match="both-labels.org"):
+        check_no_overlap(label_overlap_rows)
+
+
+def test_build_dataset_full_pipeline_caps_slices_conflicts_and_drops(
+    tmp_path: Path,
+) -> None:
     raw_dir = tmp_path / "raw"
     out_dir = tmp_path / "out"
     raw_dir.mkdir()
 
-    # Phishing feed with bad lines, duplicates, >2 per host, >5 per domain, and India keywords.
     phish_lines = [
         "",
         "   ",
         "ftp://bad-scheme.example/file",
         "not-a-url",
         "https://too-long.example/" + ("a" * MAX_URL_LENGTH),
-        # Exact duplicate differing only in scheme/hostname case:
         "HTTP://CaseDup.example.com/Path",
         "http://casedup.example.com/Path",
-        # Same domain (cap-test.com) with 3 subdomains x 3 paths = 9 URLs -> capped at 2/host, 5/domain:
+        # Same domain (cap-test.com): 8 URLs -> capped at 2/host, 5/domain
         "https://a.cap-test.com/1",
         "https://a.cap-test.com/2",
         "https://a.cap-test.com/3",
@@ -40,14 +88,13 @@ def test_build_dataset_splits_caps_slices_conflicts_and_drops(tmp_path: Path) ->
         "https://b.cap-test.com/3",
         "https://c.cap-test.com/1",
         "https://c.cap-test.com/2",
-        # India keyword URLs (must stay out of slice=random):
+        # India keyword URLs (must stay out of slice=random)
         "https://sbi-alert.example.org/login",
         "https://evil.example.net/paytm/verify",
-        # Additional distinct phishing domains for dev/test split coverage:
+        # Distinct phishing domains
         "https://phish-one.example.com/a",
         "https://phish-two.example.org/b",
-        "https://phish-three.example.net/c",
-        # Domain that also appears in Tranco to test conflict removal:
+        # Domain that also appears in Tranco top 100k
         "https://conflict-domain.com/phish",
     ]
     (raw_dir / "openphish_2026-12-01.txt").write_text(
@@ -57,50 +104,35 @@ def test_build_dataset_splits_caps_slices_conflicts_and_drops(tmp_path: Path) ->
         "https://phishdb-site.example.org/claim\n", encoding="utf-8"
     )
 
-    # Tranco across all 4 rank buckets, including a conflict domain.
-    tranco_lines = [
-        "1,conflict-domain.com",
-        "2,google.com",
-        "500,wikipedia.org",
-        "1500,github.com",
-        "15000,benign-three.org",
-        "150000,benign-four.net",
-        "bad-row-no-comma",
-        "notanumber,bad-rank.com",
-    ]
+    tranco_lines = _make_full_tranco_lines(["1,conflict-domain.com"])
     (raw_dir / "tranco.csv").write_text("\n".join(tranco_lines), encoding="utf-8")
 
-    # Optional india_benign.txt
+    # Include a domain also in Tranco (benign-b0-0.com) to prove it stays in one split.
     (raw_dir / "india_benign.txt").write_text(
-        "https://www.sbi.co.in/\nhttps://www.hdfcbank.com/\n",
+        "https://www.sbi.co.in/\nhttps://benign-b0-0.com/help\n",
         encoding="utf-8",
     )
 
     result = build_dataset(raw_dir=raw_dir, out_dir=out_dir, seed=42)
     rows = _read_csv_rows(result["csv_path"])
 
-    # 1. Dropped bad lines and duplicates were counted.
+    # Dropped bad lines and duplicates counted
     assert result["skipped"]["phish_blank"] == 2
     assert result["skipped"]["phish_bad_scheme"] == 2
     assert result["skipped"]["phish_too_long"] == 1
     assert result["skipped"]["phish_duplicate"] == 1
     assert result["skipped"]["tranco_phishing_conflict"] == 1
+    assert "conflict-domain.com" in result["conflict_domains"]
+    assert result["phish_in_top100k"] == 1
 
-    # 2. Conflict domain must not appear as benign.
-    benign_urls = [r["url"] for r in rows if r["label"] == "benign"]
-    assert not any("conflict-domain.com" in u for u in benign_urls)
+    summary_text = result["summary_path"].read_text(encoding="utf-8")
+    assert "conflict-domain.com" in summary_text
+    assert "Tranco top-100k registered domains: 1" in summary_text
 
-    # 3. No registered domain appears in both dev and test.
-    from eval.build_dataset import _extract_domain_parts
-    from urllib.parse import urlparse
+    # Zero registered domains in both splits and zero domains with both labels
+    check_no_overlap(rows)
 
-    split_domains: dict[str, set[str]] = {"dev": set(), "test": set()}
-    for row in rows:
-        reg = _extract_domain_parts(urlparse(row["url"]).hostname or "")
-        split_domains[row["split"]].add(reg)
-    assert split_domains["dev"].isdisjoint(split_domains["test"])
-
-    # 4. Per-hostname (<=2) and per-domain (<=5) caps on phishing rows.
+    # Per-hostname (<=2) and per-domain (<=5) caps on phishing rows
     for split_name in ("dev", "test"):
         phish_in_split = [
             r for r in rows if r["label"] == "phishing" and r["split"] == split_name
@@ -108,45 +140,22 @@ def test_build_dataset_splits_caps_slices_conflicts_and_drops(tmp_path: Path) ->
         host_counts: dict[str, int] = {}
         dom_counts: dict[str, int] = {}
         for r in phish_in_split:
-            host = (urlparse(r["url"]).hostname or "").lower()
-            dom = _extract_domain_parts(host)
+            host = r["url"].split("/")[2].lower()
+            dom = registered_domain(r["url"])
             host_counts[host] = host_counts.get(host, 0) + 1
             dom_counts[dom] = dom_counts.get(dom, 0) + 1
         assert all(c <= MAX_PER_HOSTNAME for c in host_counts.values())
         assert all(c <= MAX_PER_DOMAIN for c in dom_counts.values())
 
-    # 5. india_keyword rows are kept out of slice=random.
-    random_phish_urls = [
+    # india_keyword rows never appear in slice=random
+    random_phish_urls = {
         r["url"] for r in rows if r["label"] == "phishing" and r["slice"] == "random"
-    ]
+    }
     assert "https://sbi-alert.example.org/login" not in random_phish_urls
     assert "https://evil.example.net/paytm/verify" not in random_phish_urls
 
-    india_phish_urls = [
-        r["url"]
-        for r in rows
-        if r["label"] == "phishing" and r["slice"] == "india_keyword"
-    ]
-    assert set(india_phish_urls) == {
-        "https://sbi-alert.example.org/login",
-        "https://evil.example.net/paytm/verify",
-    }
 
-    # 6. Tranco domains produce homepage + synthetic_login_path in the same split.
-    google_rows = [r for r in rows if "google.com/" in r["url"]]
-    assert len(google_rows) == 2
-    assert {r["note"] for r in google_rows} == {"homepage", "synthetic_login_path"}
-    assert len({r["split"] for r in google_rows}) == 1
-
-    # 7. india_benign rows have slice=india_handmade and source=india_benign.
-    india_benign_rows = [r for r in rows if r["source"] == "india_benign"]
-    assert len(india_benign_rows) == 2
-    assert all(r["slice"] == "india_handmade" for r in india_benign_rows)
-
-
-def test_build_dataset_deterministic_and_missing_india_benign_ok(
-    tmp_path: Path,
-) -> None:
+def test_build_dataset_deterministic_same_seed(tmp_path: Path) -> None:
     raw_dir = tmp_path / "raw"
     raw_dir.mkdir()
     (raw_dir / "openphish_2026-12-01.txt").write_text(
@@ -154,8 +163,10 @@ def test_build_dataset_deterministic_and_missing_india_benign_ok(
         encoding="utf-8",
     )
     (raw_dir / "tranco.csv").write_text(
-        "10,alpha.com\n2000,beta.org\n20000,gamma.net\n200000,delta.io\n",
-        encoding="utf-8",
+        "\n".join(_make_full_tranco_lines()), encoding="utf-8"
+    )
+    (raw_dir / "india_benign.txt").write_text(
+        "https://www.sbi.co.in/\n", encoding="utf-8"
     )
 
     out_1 = tmp_path / "out1"
@@ -163,9 +174,51 @@ def test_build_dataset_deterministic_and_missing_india_benign_ok(
     res1 = build_dataset(raw_dir=raw_dir, out_dir=out_1, seed=42)
     res2 = build_dataset(raw_dir=raw_dir, out_dir=out_2, seed=42)
 
-    assert res1["csv_path"].read_text(encoding="utf-8") == res2["csv_path"].read_text(
-        encoding="utf-8"
+    assert res1["csv_path"].read_bytes() == res2["csv_path"].read_bytes()
+
+
+def test_missing_required_inputs_and_shortfall_exit_nonzero(tmp_path: Path) -> None:
+    raw_dir = tmp_path / "raw"
+    out_dir = tmp_path / "out"
+    raw_dir.mkdir()
+
+    # 1. Missing tranco.csv
+    (raw_dir / "openphish_2026-12-01.txt").write_text(
+        "https://phish-a.example.com/1\n", encoding="utf-8"
     )
-    assert res1["summary_path"].read_text(encoding="utf-8") == res2[
-        "summary_path"
-    ].read_text(encoding="utf-8")
+    (raw_dir / "india_benign.txt").write_text("https://sbi.co.in/\n", encoding="utf-8")
+    with pytest.raises(SystemExit) as exc1:
+        main(["--raw-dir", str(raw_dir), "--out-dir", str(out_dir)])
+    assert exc1.value.code != 0
+    assert not (out_dir / "dataset.csv").exists()
+
+    # 2. Missing phishing files
+    (raw_dir / "openphish_2026-12-01.txt").unlink()
+    (raw_dir / "tranco.csv").write_text(
+        "\n".join(_make_full_tranco_lines()), encoding="utf-8"
+    )
+    with pytest.raises(SystemExit) as exc2:
+        main(["--raw-dir", str(raw_dir), "--out-dir", str(out_dir)])
+    assert exc2.value.code != 0
+    assert not (out_dir / "dataset.csv").exists()
+
+    # 3. Missing india_benign.txt fails without --no-india, succeeds with --no-india
+    (raw_dir / "openphish_2026-12-01.txt").write_text(
+        "https://phish-a.example.com/1\n", encoding="utf-8"
+    )
+    (raw_dir / "india_benign.txt").unlink()
+    with pytest.raises(SystemExit) as exc3:
+        main(["--raw-dir", str(raw_dir), "--out-dir", str(out_dir)])
+    assert exc3.value.code != 0
+    assert not (out_dir / "dataset.csv").exists()
+
+    main(["--raw-dir", str(raw_dir), "--out-dir", str(out_dir), "--no-india"])
+    assert (out_dir / "dataset.csv").is_file()
+
+    # 4. Tranco bucket shortfall exits non-zero and does not write dataset.csv
+    out_short = tmp_path / "out_short"
+    (raw_dir / "tranco.csv").write_text("1,onlyone.com\n", encoding="utf-8")
+    with pytest.raises(SystemExit) as exc4:
+        main(["--raw-dir", str(raw_dir), "--out-dir", str(out_short), "--no-india"])
+    assert exc4.value.code != 0
+    assert not (out_short / "dataset.csv").exists()

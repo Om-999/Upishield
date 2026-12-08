@@ -3,21 +3,21 @@
 ## Overview
 `eval/build_dataset.py` constructs a reproducible, leak-free URL evaluation dataset (`eval/data_real/dataset.csv`) from local raw feeds in `eval/raw/`. It operates strictly offline on local files and never fetches, opens, or visits any URL.
 
-## Split & Reporting Protocol
-1. **Domain-level 50/50 split (`dev` / `test`):** Every registered domain is assigned as a whole (using `tldextract` and `random.Random(42)`) to either `dev` or `test`. No registered domain ever appears in both splits, and benign/phishing domain conflicts are removed before sampling.
-2. **Use `dev` for tuning:** All rule adjustments, keyword updates, and threshold tuning must be performed exclusively on `split=dev`.
-3. **Use `test` once at the end:** `split=test` is a held-out evaluation set. Run against `split=test` **exactly once** after all rule and threshold changes are finalized.
-4. **Headline metrics (`slice=random` only):** Report primary precision, recall, F1, and false-positive rates using **only** `slice=random` rows (stratified Tranco benign domains + non-keyword-selected phishing URLs).
-5. **India slices reported separately:**
-   - `slice=india_keyword`: phishing URLs selected because their hostname or path matched an India-specific keyword (`sbi`, `hdfc`, `icici`, `paytm`, `phonepe`, `upi`, `kyc`, etc.). **Note:** Because these rows were selected by keyword, metrics on this slice are biased by keyword selection and must not be mixed into headline numbers.
-   - `slice=india_handmade`: hand-collected benign Indian URLs from `eval/raw/india_benign.txt`.
+## Split & Integrity Rules
+1. **Single domain canonicalizer (`registered_domain`):** All grouping, conflict removal, caps, and split assignments use `registered_domain(url)` backed by offline `tldextract` (including `.bank.in`).
+2. **Global domain-level 50/50 split (`dev` / `test`):** Every registered domain across both phishing and benign candidate pools is collected upfront and assigned as a whole (using `random.Random(42)`) to either `dev` or `test`.
+3. **Zero-overlap enforcement (`check_no_overlap`):** Before `dataset.csv` is written, `check_no_overlap(rows)` verifies that no registered domain appears in both `dev` and `test` and no registered domain has both `benign` and `phishing` labels. Any violation exits with a non-zero status code without writing `dataset.csv`.
+4. **Required inputs & bucket checks:** `eval/raw/tranco.csv`, at least one `openphish_*.txt` or `phishdb_*.txt`, and `eval/raw/india_benign.txt` (unless `--no-india` is passed) are required. Any missing required file or any Tranco rank-bucket shortfall exits non-zero without writing `dataset.csv`. Shortfalls in `slice=india_keyword` are reported in `summary.txt` without failing.
+5. **Conflict removal & reporting:** Tranco domains that appear in the phishing pool are skipped and listed (up to 20 registered domains) in `summary.txt`, alongside the count of phishing URLs whose registered domain is in the Tranco top 100k.
+6. **Use `dev` for tuning; `test` once at the end:** All rule and threshold tuning must use `split=dev` only. Run against `split=test` **exactly once** after finalizing changes.
+7. **Headline metrics (`slice=random` only):** Report primary precision, recall, F1, and false-positive rates on `slice=random` only. Report `slice=india_keyword` (noting keyword-selection bias) and `slice=india_handmade` separately.
 
 ## How to Rebuild
 Place raw feeds in `eval/raw/`:
 - `tranco.csv` (`rank,domain`, no header)
 - `openphish_YYYY-MM-DD.txt` (one URL per line)
 - `phishdb_YYYY-MM-DD.txt` (one URL per line)
-- `india_benign.txt` (optional, one URL per line)
+- `india_benign.txt` (one URL per line; pass `--no-india` to omit)
 
 Then run from the repository root:
 ```powershell
@@ -26,4 +26,4 @@ Then run from the repository root:
 
 Outputs:
 - `eval/data_real/dataset.csv` (`url,label,split,source,slice,note`)
-- `eval/data_real/summary.txt` (counts per split/label/slice/source, duplicates removed, skipped lines, and target shortfalls)
+- `eval/data_real/summary.txt` (counts per split/label/slice/source, duplicates removed, skipped lines, conflict domains, top-100k phishing count, and target shortfalls)
