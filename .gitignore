@@ -3,3 +3,5 @@
 samples/
 __pycache__/
 *.apk
+eval/raw/
+eval/data_real/
