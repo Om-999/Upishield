@@ -32,6 +32,7 @@ DEFAULT_OUT_DIR = PROJECT_ROOT / "eval" / "data_real"
 POPULAR_TRANCO_MAX_RANK = 100_000
 SECONDARY_THRESHOLD = 60
 TOP_FN_LIMIT = 20
+SWEEP_THRESHOLDS: tuple[int, ...] = (5, 10, 15, 20, 25, 30, 35, 40, 50, 60)
 
 
 def defang_hostname(url: str) -> str:
@@ -198,6 +199,48 @@ def compute_headline_recall_breakdown(
     return breakdown
 
 
+def collapse_unique_hosts(
+    rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Collapse evaluated rows to one entry per unique analyzed hostname."""
+    by_host: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        host = (urlparse(row.get("target_url") or row["url"]).hostname or "").lower()
+        if not host:
+            continue
+        existing = by_host.get(host)
+        if existing is None or row["score"] > existing["score"]:
+            by_host[host] = {
+                "host": host,
+                "label": row["label"],
+                "score": row["score"],
+            }
+    return list(by_host.values())
+
+
+def compute_threshold_sweep(
+    headline_rows: list[dict[str, Any]],
+    thresholds: tuple[int, ...] = SWEEP_THRESHOLDS,
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None, dict[str, Any] | None]:
+    """Compute metrics across thresholds and select dev-only best F1 / FPR<=0.01."""
+    y_true = [1 if r["label"] == "phishing" else 0 for r in headline_rows]
+    table: list[dict[str, Any]] = []
+    for thresh in thresholds:
+        y_pred = [1 if r["score"] >= thresh else 0 for r in headline_rows]
+        m = compute_detailed_metrics(y_true, y_pred)
+        m["threshold"] = thresh
+        table.append(m)
+
+    best_f1 = max(table, key=lambda r: (r["f1"], -r["threshold"])) if table else None
+    fpr_candidates = [r for r in table if r["fpr"] <= 0.01]
+    best_recall_low_fpr = (
+        max(fpr_candidates, key=lambda r: (r["recall"], -r["threshold"]))
+        if fpr_candidates
+        else None
+    )
+    return table, best_f1, best_recall_low_fpr
+
+
 def _format_report(
     split: str,
     view: str,
@@ -205,6 +248,7 @@ def _format_report(
     evaluated_rows: list[dict[str, Any]],
     threshold: int,
     top_100k_domains: set[str] | None,
+    sweep: bool = False,
 ) -> str:
     """Format console evaluation report without ever printing full phishing URLs."""
     lines: list[str] = [
@@ -213,10 +257,26 @@ def _format_report(
         f"Rewritten URLs (differing from original): {rewritten_count}",
     ]
 
+    # Per-(label, slice) row and unique-host counts in the active view
+    group_rows: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for row in evaluated_rows:
+        group_rows[(row["label"], row["slice"])].append(row)
+    lines.append("Counts by (label, slice):")
+    for (label, slice_name), items in sorted(group_rows.items()):
+        unique_hosts = {
+            (urlparse(item.get("target_url") or item["url"]).hostname or "").lower()
+            for item in items
+        }
+        lines.append(
+            f"  {label:8s} | {slice_name:14s}: rows={len(items):4d}, unique_hosts={len(unique_hosts):4d}"
+        )
+
+    random_rows = [r for r in evaluated_rows if r["slice"] == "random"]
+    unique_random_rows = collapse_unique_hosts(random_rows)
+
     for thresh in (threshold, SECONDARY_THRESHOLD):
         lines.append("")
         lines.append(f"--- Threshold >= {thresh} ---")
-        random_rows = [r for r in evaluated_rows if r["slice"] == "random"]
         m_rand = compute_detailed_metrics(
             [1 if r["label"] == "phishing" else 0 for r in random_rows],
             [1 if r["score"] >= thresh else 0 for r in random_rows],
@@ -229,6 +289,20 @@ def _format_report(
             f"Precision={m_rand['precision']:.3f} Recall={m_rand['recall']:.3f} "
             f"F1={m_rand['f1']:.3f} Accuracy={m_rand['accuracy']:.3f} "
             f"FPR={m_rand['fpr']:.4f} FP/1000={m_rand['fp_per_1000']:.2f}"
+        )
+
+        m_uniq = compute_detailed_metrics(
+            [1 if r["label"] == "phishing" else 0 for r in unique_random_rows],
+            [1 if r["score"] >= thresh else 0 for r in unique_random_rows],
+        )
+        lines.append(
+            f"[UNIQUE-HOST HEADLINE slice=random] (hosts={m_uniq['total']}, phish={m_uniq['positives']}, benign={m_uniq['negatives']})"
+        )
+        lines.append(
+            f"  TP={m_uniq['tp']} FP={m_uniq['fp']} FN={m_uniq['fn']} TN={m_uniq['tn']} | "
+            f"Precision={m_uniq['precision']:.3f} Recall={m_uniq['recall']:.3f} "
+            f"F1={m_uniq['f1']:.3f} Accuracy={m_uniq['accuracy']:.3f} "
+            f"FPR={m_uniq['fpr']:.4f} FP/1000={m_uniq['fp_per_1000']:.2f}"
         )
 
         kw_rows = [r for r in evaluated_rows if r["slice"] == "india_keyword"]
@@ -251,6 +325,36 @@ def _format_report(
             lines.append(
                 f"[slice=india_handmade] (n={m_hm['total']}, benign={m_hm['negatives']}) "
                 f"FP={m_hm['fp']} TN={m_hm['tn']} FPR={m_hm['fpr']:.4f} FP/1000={m_hm['fp_per_1000']:.2f}"
+            )
+
+    if sweep:
+        table, best_f1, best_low_fpr = compute_threshold_sweep(random_rows)
+        lines.append("")
+        lines.append("--- Threshold Sweep (HEADLINE slice=random, dev only) ---")
+        lines.append(
+            f"  {'Thresh':>6s} {'n':>5s} {'TP':>5s} {'FP':>5s} {'FN':>5s} {'TN':>5s} "
+            f"{'Prec':>7s} {'Rec':>7s} {'FPR':>8s} {'FP/1000':>8s}"
+        )
+        for row_m in table:
+            lines.append(
+                f"  {row_m['threshold']:6d} {row_m['total']:5d} {row_m['tp']:5d} {row_m['fp']:5d} "
+                f"{row_m['fn']:5d} {row_m['tn']:5d} {row_m['precision']:7.3f} "
+                f"{row_m['recall']:7.3f} {row_m['fpr']:8.4f} {row_m['fp_per_1000']:8.2f}"
+            )
+        if best_f1 is not None:
+            lines.append(
+                f"  Best by F1 (dev only, not a final result): threshold={best_f1['threshold']} "
+                f"(F1={best_f1['f1']:.3f}, P={best_f1['precision']:.3f}, R={best_f1['recall']:.3f})"
+            )
+        if best_low_fpr is not None:
+            lines.append(
+                f"  Largest recall with FPR<=0.01 (dev only, not a final result): "
+                f"threshold={best_low_fpr['threshold']} "
+                f"(R={best_low_fpr['recall']:.3f}, FPR={best_low_fpr['fpr']:.4f})"
+            )
+        else:
+            lines.append(
+                "  Largest recall with FPR<=0.01 (dev only, not a final result): None"
             )
 
     # Three-way recall breakdown at primary threshold
@@ -324,6 +428,33 @@ def _format_report(
     for host, count in fp_host_counts.most_common(TOP_FN_LIMIT):
         lines.append(f"  count={count:3d} host={host}")
 
+    if split == "dev":
+        benign_fired: dict[str, tuple[int, str]] = {}
+        for item in evaluated_rows:
+            if item["label"] != "benign":
+                continue
+            scoring_rules = [
+                rid for rid, pts in item["rule_points"].items() if pts > 0
+            ]
+            if not scoring_rules:
+                continue
+            host = (
+                urlparse(item.get("target_url") or item["url"]).hostname or ""
+            ).lower()
+            if not host:
+                continue
+            existing = benign_fired.get(host)
+            if existing is None or item["score"] > existing[0]:
+                benign_fired[host] = (item["score"], ";".join(scoring_rules))
+
+        lines.append("")
+        lines.append(
+            f"--- Benign hosts where any scoring rule fired (n={len(benign_fired)}) ---"
+        )
+        for host in sorted(benign_fired):
+            sc, rids = benign_fired[host]
+            lines.append(f"  score={sc:3d} host={host} rules={rids}")
+
     return "\n".join(lines) + "\n"
 
 
@@ -334,6 +465,7 @@ def evaluate_real(
     final: bool = False,
     force: bool = False,
     view: str = "full",
+    sweep: bool = False,
     dataset_path: Path = DEFAULT_DATASET_PATH,
     tranco_path: Path = DEFAULT_TRANCO_PATH,
     out_dir: Path = DEFAULT_OUT_DIR,
@@ -343,6 +475,10 @@ def evaluate_real(
         raise ValueError(f"Invalid split: {split}")
     if view not in {"full", "host"}:
         raise ValueError(f"Invalid view: {view}")
+    if sweep and split != "dev":
+        raise ValueError(
+            "--sweep is only allowed with --split dev (thresholds must never be tuned on the test split)."
+        )
 
     marker_path = out_dir / "TEST_RUN_DONE.txt"
     warning_message: str | None = None
@@ -389,6 +525,7 @@ def evaluate_real(
             evaluated_rows.append(
                 {
                     "url": orig_url,
+                    "target_url": target_url,
                     "label": row["label"],
                     "slice": row["slice"],
                     "source": row["source"],
@@ -429,7 +566,13 @@ def evaluate_real(
         )
 
     report_text = _format_report(
-        split, view, rewritten_count, evaluated_rows, threshold, top_100k_domains
+        split,
+        view,
+        rewritten_count,
+        evaluated_rows,
+        threshold,
+        top_100k_domains,
+        sweep=sweep,
     )
     return {
         "report_text": report_text,
@@ -452,6 +595,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--final", action="store_true")
     parser.add_argument("--force", action="store_true")
+    parser.add_argument("--sweep", action="store_true")
     parser.add_argument("--dataset", type=Path, default=DEFAULT_DATASET_PATH)
     parser.add_argument("--tranco", type=Path, default=DEFAULT_TRANCO_PATH)
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
@@ -465,6 +609,7 @@ def main(argv: list[str] | None = None) -> None:
             final=args.final,
             force=args.force,
             view=args.view,
+            sweep=args.sweep,
             dataset_path=args.dataset,
             tranco_path=args.tranco,
             out_dir=args.out_dir,

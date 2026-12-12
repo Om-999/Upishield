@@ -7,8 +7,10 @@ import socket
 import pytest
 
 from eval.evaluate_real import (
+    collapse_unique_hosts,
     compute_detailed_metrics,
     compute_headline_recall_breakdown,
+    compute_threshold_sweep,
     defang_hostname,
     evaluate_real,
     main,
@@ -323,3 +325,145 @@ def test_host_view_identical_scores_and_rewritten_count(tmp_path: Path) -> None:
     )
     assert "view=full" in res_full["report_text"]
     assert "Rewritten URLs (differing from original): 0" in res_full["report_text"]
+
+
+def test_sweep_refused_on_test_split(tmp_path: Path) -> None:
+    dataset_path = tmp_path / "dataset.csv"
+    tranco_path = tmp_path / "tranco.csv"
+    out_dir = tmp_path / "out"
+    _write_fake_dataset(dataset_path)
+    tranco_path.write_text("1,test-benign.com\n", encoding="utf-8")
+
+    with pytest.raises(SystemExit) as exc:
+        main(
+            [
+                "--split",
+                "test",
+                "--final",
+                "--sweep",
+                "--dataset",
+                str(dataset_path),
+                "--tranco",
+                str(tranco_path),
+                "--out-dir",
+                str(out_dir),
+            ]
+        )
+    assert exc.value.code != 0
+
+
+def test_sweep_table_math_exact_numbers() -> None:
+    fake_rows = [
+        {"label": "phishing", "score": 35},
+        {"label": "phishing", "score": 15},
+        {"label": "benign", "score": 25},
+        {"label": "benign", "score": 0},
+    ]
+    table, best_f1, best_low_fpr = compute_threshold_sweep(
+        fake_rows, thresholds=(15, 25, 30, 35)
+    )
+    by_t = {r["threshold"]: r for r in table}
+
+    # At 15: TP=2, FP=1, FN=0, TN=1 -> P=2/3, R=1.0, FPR=0.5, FP/1000=500
+    assert by_t[15]["tp"] == 2
+    assert by_t[15]["fp"] == 1
+    assert by_t[15]["fn"] == 0
+    assert by_t[15]["tn"] == 1
+    assert by_t[15]["fpr"] == pytest.approx(0.5)
+    assert by_t[15]["fp_per_1000"] == pytest.approx(500.0)
+
+    # At 30: TP=1, FP=0, FN=1, TN=2 -> P=1.0, R=0.5, FPR=0.0, F1=2/3
+    assert by_t[30]["tp"] == 1
+    assert by_t[30]["fp"] == 0
+    assert by_t[30]["fpr"] == pytest.approx(0.0)
+    assert best_low_fpr is not None
+    assert best_low_fpr["threshold"] == 30
+    assert best_f1 is not None
+    assert best_f1["threshold"] == 15
+
+
+def test_unique_host_collapsing_and_benign_fired_list(tmp_path: Path) -> None:
+    dataset_path = tmp_path / "dataset.csv"
+    tranco_path = tmp_path / "tranco.csv"
+    out_dir = tmp_path / "out"
+    tranco_path.write_text("1,clean.com\n2,hdfc.bank.in\n3,user.github.io\n", encoding="utf-8")
+
+    rows = [
+        # Two benign rows on the same domain -> collapse to 1 unique host in host view
+        {
+            "url": "https://clean.com/",
+            "label": "benign",
+            "split": "dev",
+            "source": "tranco_top1k",
+            "slice": "random",
+            "note": "homepage",
+        },
+        {
+            "url": "https://clean.com/login",
+            "label": "benign",
+            "split": "dev",
+            "source": "tranco_top1k",
+            "slice": "random",
+            "note": "synthetic_login_path",
+        },
+        # Benign host that triggers 0-pt BANK-IN only (must NOT appear in benign-fired list)
+        {
+            "url": "https://www.hdfc.bank.in/",
+            "label": "benign",
+            "split": "dev",
+            "source": "india_benign",
+            "slice": "india_handmade",
+            "note": "",
+        },
+        # Benign host that triggers URL-13 (+15 > 0) (MUST appear in benign-fired list)
+        {
+            "url": "https://user.github.io/",
+            "label": "benign",
+            "split": "dev",
+            "source": "tranco_top1k",
+            "slice": "random",
+            "note": "homepage",
+        },
+        # Phishing row (must NEVER appear in benign-fired list)
+        {
+            "url": "https://phish-only.xyz/kyc",
+            "label": "phishing",
+            "split": "dev",
+            "source": "phishdb_2026-12-01",
+            "slice": "random",
+            "note": "",
+        },
+    ]
+    with dataset_path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(
+            handle, fieldnames=["url", "label", "split", "source", "slice", "note"]
+        )
+        writer.writeheader()
+        writer.writerows(rows)
+
+    res = evaluate_real(
+        split="dev",
+        view="host",
+        sweep=True,
+        dataset_path=dataset_path,
+        tranco_path=tranco_path,
+        out_dir=out_dir,
+    )
+    report = res["report_text"]
+    assert "benign   | random        : rows=   3, unique_hosts=   2" in report
+    assert "[UNIQUE-HOST HEADLINE slice=random] (hosts=3, phish=1, benign=2)" in report
+    assert "Best by F1 (dev only, not a final result):" in report
+
+    # Benign-fired section checks
+    benign_section = report.split("--- Benign hosts where any scoring rule fired")[1]
+    assert "user.github.io" in benign_section
+    assert "hdfc.bank.in" not in benign_section
+    assert "phish-only.xyz" not in benign_section
+
+    collapsed = collapse_unique_hosts(
+        [
+            {"url": "https://clean.com/", "target_url": "https://clean.com/", "label": "benign", "score": 0},
+            {"url": "https://clean.com/login", "target_url": "https://clean.com/", "label": "benign", "score": 0},
+        ]
+    )
+    assert len(collapsed) == 1

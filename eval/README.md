@@ -34,9 +34,9 @@ Outputs:
 - **Dev evaluation (for tuning):**
   ```powershell
   .venv\Scripts\python.exe eval\evaluate_real.py --split dev
-  .venv\Scripts\python.exe eval\evaluate_real.py --split dev --view host
+  .venv\Scripts\python.exe eval\evaluate_real.py --split dev --view host --sweep
   ```
-  `--view full` (default) evaluates the raw URL; `--view host` rewrites every URL to `https://<hostname>/` (dropping userinfo, port, path, query, and fragment) to remove synthetic benign scheme/path leakage.
+  `--view full` (default) evaluates the raw URL; `--view host` rewrites every URL to `https://<hostname>/` (dropping userinfo, port, path, query, and fragment) to remove synthetic benign scheme/path leakage. `--sweep` is allowed only on `--split dev` and prints a threshold sweep table (`5`–`60`) plus unique-host headline metrics and benign hosts where scoring rules fired.
 - **Final test evaluation (run once only):**
   ```powershell
   .venv\Scripts\python.exe eval\evaluate_real.py --split test --final
