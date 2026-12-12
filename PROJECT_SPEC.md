@@ -120,6 +120,8 @@ Network rules: timeout 5 s, follow at most 5 redirects manually, never download 
 | UPI-05 | Amount ≥ ₹10,000 | 10 |
 | UPI-06 | `url` param or note contains a link → run URL analyzer and merge its findings | — |
 | UPI-07 | Currency is not INR | 15 |
+| UPI-08 | Conflicting duplicate critical parameters (`pa`, `am`, or `cu` repeated with different values) | 30 |
+| QR-01 | Non-payment app-launch QR scheme (`sms:`, `smsto:`, `mms:`, `mmsto:`, `intent:`) | 35 |
 
 ### 6.3 APK analyzer — `apk_analyzer.py`
 Use androguard to read manifest, permissions, components, signing certificate, strings. **Static only. Never run, install, or open the APK.**

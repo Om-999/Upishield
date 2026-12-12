@@ -82,6 +82,7 @@ class ParsedUpi:
     mc: str
     tr: str
     url: str
+    duplicate_critical_params: tuple[str, ...] = ()
 
 
 @lru_cache(maxsize=1)
@@ -124,6 +125,17 @@ def parse_upi_uri(upi_uri: str) -> ParsedUpi:
         except ValueError:
             amount = None
 
+    duplicate_critical_params: list[str] = []
+    for key in ("pa", "am", "cu"):
+        raw_values = params.get(key, [])
+        if len(raw_values) > 1:
+            normalized = [
+                v.strip().lower() if key in {"pa", "cu"} else v.strip()
+                for v in raw_values
+            ]
+            if len(set(normalized)) > 1:
+                duplicate_critical_params.append(key)
+
     return ParsedUpi(
         raw_uri=raw_uri,
         pa=pa,
@@ -137,6 +149,7 @@ def parse_upi_uri(upi_uri: str) -> ParsedUpi:
         mc=_get("mc"),
         tr=_get("tr"),
         url=_get("url"),
+        duplicate_critical_params=tuple(duplicate_critical_params),
     )
 
 
@@ -282,6 +295,22 @@ def check_non_inr_currency(parsed: ParsedUpi) -> Finding | None:
     return None
 
 
+def check_duplicate_critical_params(parsed: ParsedUpi) -> Finding | None:
+    """UPI-08: Flag conflicting duplicate critical parameters (pa, am, cu)."""
+    if parsed.duplicate_critical_params:
+        return Finding(
+            rule_id="UPI-08",
+            title="Conflicting duplicate payment parameters",
+            severity="high",
+            points=30,
+            explanation=(
+                "This payment link lists the same field twice with different values. "
+                "Different apps may pay different accounts or amounts."
+            ),
+        )
+    return None
+
+
 UPI_RULES: list[Callable[[ParsedUpi], Finding | None]] = [
     check_upi_always_warning,
     check_invalid_vpa,
@@ -290,6 +319,7 @@ UPI_RULES: list[Callable[[ParsedUpi], Finding | None]] = [
     check_prefilled_amount_with_urgency,
     check_high_amount,
     check_non_inr_currency,
+    check_duplicate_critical_params,
 ]
 
 

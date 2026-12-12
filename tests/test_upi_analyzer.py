@@ -10,6 +10,7 @@ import pytest
 from engine.upi_analyzer import (
     analyze_upi,
     check_brand_impersonation_personal_vpa,
+    check_duplicate_critical_params,
     check_high_amount,
     check_invalid_vpa,
     check_non_inr_currency,
@@ -179,3 +180,55 @@ def test_analyze_upi_high_risk_scam() -> None:
 def test_analyze_upi_invalid_scheme_raises() -> None:
     with pytest.raises(ValueError):
         analyze_upi("https://example.com")
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "upi://pay?pa=shop@okaxis&pa=other@ybl&pn=Shop&cu=INR",
+        "upi://pay?pa=shop@okaxis&pn=Shop&am=10&am=5000&cu=INR",
+        "upi://pay?pa=shop@okaxis&pn=Shop&am=100&cu=INR&cu=USD",
+    ],
+)
+def test_upi08_duplicate_critical_params_different_values(uri: str) -> None:
+    parsed = parse_upi_uri(uri)
+    finding = check_duplicate_critical_params(parsed)
+    assert finding is not None
+    assert finding.rule_id == "UPI-08"
+    assert finding.points == 30
+    assert finding.severity == "high"
+
+    result = analyze_upi(uri)
+    assert result.score >= 30
+    assert result.level in {"Suspicious", "High risk"}
+    assert "UPI-08" in {f.rule_id for f in result.findings}
+
+
+def test_upi08_uses_first_value_for_other_rules() -> None:
+    # First pa is valid known handle; second pa is invalid; UPI-01 must not fire.
+    result = analyze_upi("upi://pay?pa=shop@okaxis&pa=notavpa&pn=Shop&cu=INR")
+    rule_ids = {f.rule_id for f in result.findings}
+    assert "UPI-08" in rule_ids
+    assert "UPI-01" not in rule_ids
+    assert result.details["pa"] == "shop@okaxis"
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "upi://pay?pa=shop@okaxis&pa=SHOP%40OKAXIS&pn=Shop&cu=INR",
+        "upi://pay?pa=shop@okaxis&pn=Shop&am=100&am=100&cu=INR&cu=inr",
+        "upi://pay?pa=shop@okaxis&pn=Shop&am=100&cu=INR",
+    ],
+)
+def test_upi08_same_or_single_value_negative(uri: str) -> None:
+    assert check_duplicate_critical_params(parse_upi_uri(uri)) is None
+    result = analyze_upi(uri)
+    assert "UPI-08" not in {f.rule_id for f in result.findings}
+
+
+def test_zero_point_findings_do_not_change_score() -> None:
+    result = analyze_upi("upi://pay?pa=shop@okaxis&pn=Shop&am=50&cu=INR")
+    assert all(f.points == 0 for f in result.findings)
+    assert result.score == 0
+    assert result.level == "Low risk"

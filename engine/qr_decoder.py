@@ -1,6 +1,7 @@
 """QR code image decoder and payload router for UPIShield."""
 
 from pathlib import Path
+import re
 
 import cv2
 import numpy as np
@@ -45,6 +46,10 @@ def decode_qr_file(image_path: str | Path) -> str:
     return decode_qr_bytes(path.read_bytes())
 
 
+_ACTION_QR_SCHEMES = ("sms:", "smsto:", "mms:", "mmsto:", "intent:")
+_SCHEME_PATTERN = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
+
+
 def analyze_qr_payload(payload: str) -> AnalysisResult:
     """Route a decoded QR string to the UPI analyzer, URL analyzer, or unknown."""
     cleaned = payload.strip()
@@ -64,20 +69,41 @@ def analyze_qr_payload(payload: str) -> AnalysisResult:
         result.details["routed_to"] = "url"
         return result
 
-    finding = Finding(
-        rule_id="QR-00",
-        title="Unknown QR code payload",
-        severity="low",
-        points=0,
-        explanation=(
-            "This QR code does not contain a UPI payment link or a website "
-            "address, so it was not flagged as a payment or phishing link."
-        ),
-    )
+    if lowered.startswith(_ACTION_QR_SCHEMES):
+        finding = Finding(
+            rule_id="QR-01",
+            title="Suspicious app-launch QR code",
+            severity="high",
+            points=35,
+            explanation=(
+                "This QR code does not make a payment. It tries to open your "
+                "messaging app or another app on your phone. Do not scan QR "
+                "codes like this from unknown sources."
+            ),
+        )
+        return score_findings(
+            target_type="qr",
+            target=cleaned,
+            findings=[finding],
+            details={"qr_payload": cleaned, "routed_to": "unknown"},
+        )
+
+    findings: list[Finding] = []
+    if _SCHEME_PATTERN.match(cleaned):
+        findings.append(
+            Finding(
+                rule_id="QR-00",
+                title="Unchecked QR code scheme",
+                severity="low",
+                points=0,
+                explanation="This QR code contains content we cannot check.",
+            )
+        )
+
     return score_findings(
         target_type="qr",
         target=cleaned,
-        findings=[finding],
+        findings=findings,
         details={"qr_payload": cleaned, "routed_to": "unknown"},
         summary="Unknown QR payload: not a UPI payment request or web link.",
     )
