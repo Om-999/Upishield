@@ -4,9 +4,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-Severity = Literal["low", "medium", "high"]
+Severity = Literal["info", "low", "medium", "high"]
 TargetType = Literal["url", "upi", "qr", "apk"]
-RiskLevel = Literal["Low risk", "Suspicious", "High risk"]
+RiskLevel = Literal["Low risk", "Unverified", "Suspicious", "High risk"]
 
 
 class Finding(BaseModel):

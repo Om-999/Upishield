@@ -27,7 +27,9 @@
     "domains": ["bhimupi.org.in", "npci.org.in"],
     "related_domains": [],
     "packages": {
-      "in.org.npci.upiapp": []
+      "in.org.npci.upiapp": [
+        "dfc31887e1b4c91ff18cc757de348beec88eae98500a5f7cc2c4095d4c27421a"
+      ]
     },
     "keywords": ["bhim", "npci"]
   },
@@ -67,7 +69,8 @@
     "domains": ["kotak.com"],
     "related_domains": [],
     "packages": {
-      "com.msf.kbank.mobile": []
+      "com.msf.kbank.mobile": [],
+      "com.kotak811mobilebankingapp.instantsavingsupiscanandpayrecharge": []
     },
     "keywords": ["kotak"]
   }

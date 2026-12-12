@@ -154,6 +154,7 @@ def test_analyze_apk_empty_returns_400() -> None:
 
 
 def test_analyze_apk_too_large_returns_413(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert MAX_APK_BYTES == 300 * 1024 * 1024
     monkeypatch.setattr("api.main.MAX_APK_BYTES", 10)
     resp = client.post(
         "/analyze/apk",

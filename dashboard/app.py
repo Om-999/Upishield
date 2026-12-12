@@ -31,6 +31,14 @@ _LEVEL_THEME: dict[str, dict[str, str]] = {
         "badge": "SAFE · LOW RISK",
         "advice": "No obvious scam indicators were detected. Still verify the recipient before sending money.",
     },
+    "Unverified": {
+        "color": "#57c1ff",
+        "bg": "#0d0d0d",
+        "soft": "rgba(87, 193, 255, 0.15)",
+        "border": "#242728",
+        "badge": "UNVERIFIED · PUBLISHER UNKNOWN",
+        "advice": "Publisher could not be verified. Permissions alone do not show an app is fake.",
+    },
     "Suspicious": {
         "color": "#ffc533",
         "bg": "#0d0d0d",

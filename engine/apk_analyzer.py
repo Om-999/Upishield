@@ -17,6 +17,13 @@ from cryptography import x509
 from dotenv import load_dotenv
 import httpx
 
+try:
+    from loguru import logger as _loguru_logger
+
+    _loguru_logger.disable("androguard")
+except ImportError:
+    pass
+
 from engine.models import AnalysisResult, Finding
 from engine.scoring import score_findings
 
@@ -90,8 +97,13 @@ DANGEROUS_PERMISSION_THRESHOLD = 6
 
 _BENIGN_HTTP_HOSTS = {
     "schemas.android.com",
+    "www.android.com",
+    "ns.adobe.com",
+    "dashif.org",
+    "schemas.microsoft.com",
     "www.w3.org",
     "w3.org",
+    "schemas.xmlsoap.org",
     "xmlpull.org",
     "www.apache.org",
     "apache.org",
@@ -99,6 +111,17 @@ _BENIGN_HTTP_HOSTS = {
     "purl.org",
     "localhost",
     "127.0.0.1",
+}
+
+_FORMAT_PLACEHOLDER_PATTERN = re.compile(r"%(?:\d+\$)?[sdifuxXoOeEgGaAcbn%]")
+_REAL_HOSTNAME_PATTERN = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.[a-z]{2,}$"
+)
+_VERIFIED_INFO_RULES = {"APK-03", "APK-08", "APK-09", "APK-11"}
+_VERIFIED_INFO_TITLES: dict[str, str] = {
+    "APK-03": "Requests SMS permissions (informational)",
+    "APK-08": "Requests contacts or call-log permissions (informational)",
+    "APK-09": "Contains non-HTTPS links (informational)",
 }
 
 _URL_BYTES_PATTERN = re.compile(rb"https?://[^\x00-\x1f\x7f\"'<>\\\s]{4,200}")
@@ -156,6 +179,7 @@ def _extract_cert_info(apk: APK) -> tuple[list[str], bool]:
     """Extract signing certificate SHA-256 hashes and debug-cert status."""
     der_certs: list[bytes] = []
     for getter_name in (
+        "get_certificates_der_v31",
         "get_certificates_der_v3",
         "get_certificates_der_v2",
         "get_certificates_der_v1",
@@ -167,6 +191,18 @@ def _extract_cert_info(apk: APK) -> tuple[list[str], bool]:
                 der_certs.extend(found)
             except Exception:
                 continue
+
+    # Androguard 4.x exposes v1 certificates via get_signature_names() + get_certificate_der().
+    get_sig_names = getattr(apk, "get_signature_names", None)
+    get_cert_der = getattr(apk, "get_certificate_der", None)
+    if callable(get_sig_names) and callable(get_cert_der):
+        try:
+            for sig_name in get_sig_names() or []:
+                der = get_cert_der(sig_name)
+                if der:
+                    der_certs.append(der)
+        except Exception:
+            pass
 
     hashes: list[str] = []
     is_debug = False
@@ -308,10 +344,10 @@ def check_apk_brand_impersonation(meta: ApkMetadata) -> Finding | None:
     return None
 
 
-def check_apk_cert_mismatch(meta: ApkMetadata) -> Finding | None:
-    """APK-02: Official package name with a mismatched or unverifiable signing cert."""
+def get_cert_verification_status(meta: ApkMetadata) -> tuple[str, str | None]:
+    """Return (status, brand_name) where status is verified, mismatch, or unverifiable."""
     if not meta.package_name:
-        return None
+        return "unverifiable", None
 
     brands = load_apk_brands_config()
     for brand_name, info in brands.items():
@@ -319,30 +355,56 @@ def check_apk_cert_mismatch(meta: ApkMetadata) -> Finding | None:
             continue
         expected_hashes = info["packages"][meta.package_name]
         if not expected_hashes:
-            return Finding(
-                rule_id="APK-02",
-                title="Cannot verify signing certificate (no reference hash available)",
-                severity="low",
-                points=0,
-                explanation=(
-                    f"This app uses the official {brand_name} package name, "
-                    "but no reference signing certificate hash is available to verify it."
-                ),
-            )
+            return "unverifiable", brand_name
         actual = {h.lower() for h in meta.cert_sha256_list}
-        if not (actual & set(expected_hashes)):
-            return Finding(
-                rule_id="APK-02",
-                title=f"Tampered {brand_name} app signature",
-                severity="high",
-                points=50,
-                explanation=(
-                    f"This app uses the official {brand_name} package name, "
-                    "but its digital signature does not match the real app. "
-                    "It may be a modified or fake copy."
-                ),
-            )
-    return None
+        if actual & set(expected_hashes):
+            return "verified", brand_name
+        return "mismatch", brand_name
+
+    return "unverifiable", None
+
+
+def check_apk_cert_mismatch(meta: ApkMetadata) -> Finding | None:
+    """APK-02: Verify signing cert against pinned hashes (verified/mismatch/unverifiable)."""
+    status, brand_name = get_cert_verification_status(meta)
+    if brand_name is None:
+        return None
+
+    if status == "verified":
+        return Finding(
+            rule_id="APK-02",
+            title=f"Verified {brand_name} signing certificate",
+            severity="info",
+            points=0,
+            explanation=(
+                f"This app uses the official {brand_name} package name and its "
+                "signing certificate matches the known official fingerprint."
+            ),
+        )
+
+    if status == "mismatch":
+        return Finding(
+            rule_id="APK-02",
+            title=f"App claims to be {brand_name} but is signed by a different key",
+            severity="high",
+            points=60,
+            explanation=(
+                f"This app uses the official {brand_name} package name, "
+                "but its digital signature does not match the real app. "
+                "It may be a modified or fake copy."
+            ),
+        )
+
+    return Finding(
+        rule_id="APK-02",
+        title="Cannot verify signing certificate (no reference hash available)",
+        severity="low",
+        points=0,
+        explanation=(
+            f"This app uses the official {brand_name} package name, "
+            "but no reference signing certificate hash is available to verify it."
+        ),
+    )
 
 
 def check_apk_sms_permissions(meta: ApkMetadata) -> Finding | None:
@@ -450,30 +512,49 @@ def _is_ip_host(hostname: str) -> bool:
         return False
 
 
-def check_apk_suspicious_strings(meta: ApkMetadata) -> Finding | None:
-    """APK-09: Detect Telegram bot URLs, raw IPs, or non-HTTPS endpoints."""
+def _is_real_hostname(hostname: str) -> bool:
+    return _is_ip_host(hostname) or bool(_REAL_HOSTNAME_PATTERN.match(hostname))
+
+
+def _find_suspicious_urls(meta: ApkMetadata) -> tuple[list[str], list[str]]:
+    """Return (reasons, matched_urls) for APK-09."""
     reasons: list[str] = []
+    matched_urls: list[str] = []
+    seen_urls: set[str] = set()
+
     for text in meta.strings:
         for url in _URL_STR_PATTERN.findall(text):
-            parsed = urlparse(url)
-            host = (parsed.hostname or "").lower()
-            if not host or host in _BENIGN_HTTP_HOSTS:
+            if _FORMAT_PLACEHOLDER_PATTERN.search(url):
+                continue
+            try:
+                parsed = urlparse(url)
+                host = (parsed.hostname or "").lower()
+            except ValueError:
+                continue
+            if not host or host in _BENIGN_HTTP_HOSTS or not _is_real_hostname(host):
                 continue
 
+            reason: str | None = None
             if "api.telegram.org/bot" in url.lower():
-                reasons.append("Telegram bot API URL")
+                reason = "Telegram bot API URL"
             elif _is_ip_host(host):
-                reasons.append(f"raw IP endpoint ({host})")
+                reason = f"raw IP endpoint ({host})"
             elif parsed.scheme.lower() == "http":
-                reasons.append(f"unencrypted HTTP endpoint ({host})")
+                reason = f"unencrypted HTTP endpoint ({host})"
 
-            if len(reasons) >= 3:
-                break
-        if len(reasons) >= 3:
-            break
+            if reason is not None:
+                reasons.append(reason)
+                if url not in seen_urls:
+                    seen_urls.add(url)
+                    matched_urls.append(url)
 
-    if reasons:
-        unique_reasons = list(dict.fromkeys(reasons))
+    return list(dict.fromkeys(reasons)), matched_urls
+
+
+def check_apk_suspicious_strings(meta: ApkMetadata) -> Finding | None:
+    """APK-09: Detect Telegram bot URLs, raw IPs, or non-HTTPS endpoints."""
+    unique_reasons, _ = _find_suspicious_urls(meta)
+    if unique_reasons:
         return Finding(
             rule_id="APK-09",
             title="Suspicious server links hidden inside the app",
@@ -625,12 +706,21 @@ APK_RULES: list[Callable[[ApkMetadata], Finding | None]] = [
 
 def analyze_apk_metadata(meta: ApkMetadata) -> AnalysisResult:
     """Run all static APK rules against extracted metadata."""
+    cert_status, _ = get_cert_verification_status(meta)
     findings: list[Finding] = []
     for rule in APK_RULES:
         finding = rule(meta)
         if finding is not None:
+            if cert_status == "verified" and finding.rule_id in _VERIFIED_INFO_RULES:
+                neutral_title = _VERIFIED_INFO_TITLES.get(
+                    finding.rule_id, f"{finding.title} (informational)"
+                )
+                finding = finding.model_copy(
+                    update={"points": 0, "severity": "info", "title": neutral_title}
+                )
             findings.append(finding)
 
+    _, suspicious_urls = _find_suspicious_urls(meta)
     details: dict[str, Any] = {
         "package_name": meta.package_name,
         "version": meta.version_name,
@@ -639,15 +729,36 @@ def analyze_apk_metadata(meta: ApkMetadata) -> AnalysisResult:
         "file_sha256": meta.file_sha256,
         "signing_cert_sha256": meta.cert_sha256_list[0] if meta.cert_sha256_list else None,
         "signing_certs_sha256": meta.cert_sha256_list,
+        "cert_verification": cert_status,
         "permissions": meta.permissions,
+        "suspicious_urls": suspicious_urls,
     }
 
-    return score_findings(
+    result = score_findings(
         target_type="apk",
         target=meta.package_name or Path(meta.file_path).name,
         findings=findings,
         details=details,
     )
+
+    positive_rules = {f.rule_id for f in findings if f.points > 0}
+    if (
+        result.level == "Suspicious"
+        and cert_status == "unverifiable"
+        and positive_rules
+        and positive_rules <= _VERIFIED_INFO_RULES
+    ):
+        result = result.model_copy(
+            update={
+                "level": "Unverified",
+                "summary": (
+                    "Publisher could not be verified. "
+                    "Permissions alone do not show an app is fake."
+                ),
+            }
+        )
+
+    return result
 
 
 def analyze_apk(apk_path: str | Path) -> AnalysisResult:

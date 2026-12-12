@@ -20,7 +20,9 @@ from engine.qr_decoder import analyze_qr_bytes
 from engine.upi_analyzer import analyze_upi
 from engine.url_analyzer import analyze_url
 
-MAX_APK_BYTES = 100 * 1024 * 1024  # 100 MB
+DEFAULT_MAX_APK_MB = 300
+MAX_APK_MB = int(os.getenv("MAX_APK_MB", str(DEFAULT_MAX_APK_MB)))
+MAX_APK_BYTES = MAX_APK_MB * 1024 * 1024  # 300 MB default
 MAX_QR_BYTES = 5 * 1024 * 1024  # 5 MB
 MAX_QR_PIXELS = 25_000_000  # 25 MP cap against decompression bombs
 _CHUNK_SIZE = 1024 * 1024  # 1 MB
@@ -203,7 +205,7 @@ async def analyze_qr_endpoint(file: UploadFile = File(...)) -> AnalysisResult:
     dependencies=[Depends(enforce_rate_limit)],
 )
 async def analyze_apk_endpoint(file: UploadFile = File(...)) -> AnalysisResult:
-    """Statically analyze an uploaded APK (max 100 MB) and delete it afterward."""
+    """Statically analyze an uploaded APK (default max 300 MB) and delete it afterward."""
     tmp_path: Path | None = None
     total_bytes = 0
 
@@ -216,9 +218,10 @@ async def analyze_apk_endpoint(file: UploadFile = File(...)) -> AnalysisResult:
                     break
                 total_bytes += len(chunk)
                 if total_bytes > MAX_APK_BYTES:
+                    limit_mb = max(1, MAX_APK_BYTES // (1024 * 1024))
                     raise HTTPException(
                         status_code=413,
-                        detail="APK file exceeds the 100 MB limit.",
+                        detail=f"APK file exceeds the {limit_mb} MB limit.",
                     )
                 tmp_file.write(chunk)
 

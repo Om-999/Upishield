@@ -82,10 +82,13 @@ def test_apk02_cert_mismatch_positive() -> None:
 
     assert finding is not None
     assert finding.rule_id == "APK-02"
-    assert finding.points == 50
+    assert finding.points == 60
+    assert finding.severity == "high"
+    assert "claims to be" in finding.title.lower()
+    assert "different key" in finding.title.lower()
 
 
-def test_apk02_cert_match_negative() -> None:
+def test_apk02_cert_match_verified() -> None:
     mock_brands = {
         "PhonePe": {
             "packages": {"com.phonepe.app": ["1" * 64]},
@@ -98,7 +101,12 @@ def test_apk02_cert_match_negative() -> None:
         cert_sha256_list=["1" * 64],
     )
     with patch("engine.apk_analyzer.load_apk_brands_config", return_value=mock_brands):
-        assert check_apk_cert_mismatch(meta) is None
+        finding = check_apk_cert_mismatch(meta)
+
+    assert finding is not None
+    assert finding.rule_id == "APK-02"
+    assert finding.points == 0
+    assert finding.severity == "info"
 
 
 def test_apk02_no_reference_hash_returns_zero_point_info() -> None:
@@ -420,3 +428,204 @@ def test_analyze_apk_metadata_benign(monkeypatch: pytest.MonkeyPatch) -> None:
     assert result.score == 0
     assert result.level == "Low risk"
     assert result.findings == []
+
+
+def test_apk09_ignores_format_placeholders_and_namespace_allowlist() -> None:
+    meta = _base_meta(
+        strings=[
+            "http://%s/%s",
+            "http://%s/inspector/device?name=%s&profiling=%b",
+            "http://schemas.android.com/apk/res/android",
+            "http://www.android.com/",
+            "http://ns.adobe.com/xap/1.0/",
+            "http://dashif.org/guidelines/trickmode",
+            "http://schemas.microsoft.com/DRM/2007/03/protocols/AcquireLicense",
+            "http://www.w3.org/ns/ttml#parameter",
+            "http://schemas.xmlsoap.org/soap/envelope/",
+        ]
+    )
+    result = analyze_apk_metadata(meta)
+    assert "APK-09" not in {f.rule_id for f in result.findings}
+    assert result.details["suspicious_urls"] == []
+
+
+def test_apk09_records_real_suspicious_urls_in_details() -> None:
+    meta = _base_meta(strings=["http://evil-drop.example.com/collect"])
+    result = analyze_apk_metadata(meta)
+    assert "APK-09" in {f.rule_id for f in result.findings}
+    assert result.details["suspicious_urls"] == ["http://evil-drop.example.com/collect"]
+
+
+def test_unknown_package_behaviour_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("VT_API_KEY", raising=False)
+    meta = _base_meta(
+        package_name="com.unknown.utility",
+        app_label="Random Utility",
+        permissions=[
+            "android.permission.READ_SMS",
+            "android.permission.READ_CONTACTS",
+        ],
+        strings=["http://collect.example.com/api"],
+    )
+    result = analyze_apk_metadata(meta)
+    assert result.details["cert_verification"] == "unverifiable"
+    by_id = {f.rule_id: f for f in result.findings}
+    assert "APK-02" not in by_id
+    assert by_id["APK-03"].points == 15
+    assert by_id["APK-08"].points == 8
+    assert by_id["APK-09"].points == 15
+    assert result.score == 38
+    assert result.level == "Unverified"
+    assert (
+        result.summary
+        == "Publisher could not be verified. Permissions alone do not show an app is fake."
+    )
+
+
+def test_bhim_legit_sample_verified_and_info_permissions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("VT_API_KEY", raising=False)
+    legit_path = Path("samples/legit/in.org.npci.upiapp.apk")
+    result = analyze_apk(legit_path)
+
+    assert result.details["package_name"] == "in.org.npci.upiapp"
+    assert result.details["cert_verification"] == "verified"
+    assert result.level == "Low risk"
+    assert result.score == 0
+
+    by_id = {f.rule_id: f for f in result.findings}
+    assert by_id["APK-02"].points == 0
+    assert by_id["APK-02"].severity == "info"
+    for rule_id in ("APK-03", "APK-08", "APK-09", "APK-11"):
+        if rule_id in by_id:
+            assert by_id[rule_id].points == 0
+            assert by_id[rule_id].severity == "info"
+
+
+def test_bhim_fake_resigned_sample_mismatch_high_risk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("VT_API_KEY", raising=False)
+    fake_path = Path("samples/fake/in.org.npci.upiapp.fake.apk")
+    result = analyze_apk(fake_path)
+
+    assert result.details["package_name"] == "in.org.npci.upiapp"
+    assert result.details["cert_verification"] == "mismatch"
+    assert result.level == "High risk"
+    assert result.score >= 60
+
+    by_id = {f.rule_id: f for f in result.findings}
+    assert by_id["APK-02"].points == 60
+    assert by_id["APK-02"].severity == "high"
+    assert "claims to be" in by_id["APK-02"].title.lower()
+    assert "different key" in by_id["APK-02"].title.lower()
+
+
+def test_verified_apk09_uses_neutral_title_while_unverified_keeps_warning_title(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("VT_API_KEY", raising=False)
+    verified_meta = _base_meta(
+        package_name="in.org.npci.upiapp",
+        app_label="BHIM",
+        cert_sha256_list=[
+            "dfc31887e1b4c91ff18cc757de348beec88eae98500a5f7cc2c4095d4c27421a"
+        ],
+        strings=["http://example.com/info"],
+    )
+    verified_res = analyze_apk_metadata(verified_meta)
+    verified_apk09 = next(f for f in verified_res.findings if f.rule_id == "APK-09")
+    assert verified_apk09.points == 0
+    assert verified_apk09.severity == "info"
+    assert verified_apk09.title == "Contains non-HTTPS links (informational)"
+
+    unverified_meta = _base_meta(
+        package_name="com.unknown.app",
+        app_label="Unknown App",
+        strings=["http://example.com/info"],
+    )
+    unverified_res = analyze_apk_metadata(unverified_meta)
+    unverified_apk09 = next(f for f in unverified_res.findings if f.rule_id == "APK-09")
+    assert unverified_apk09.points == 15
+    assert unverified_apk09.title == "Suspicious server links hidden inside the app"
+
+
+def test_apk01_bhim_impersonation_scores_high_risk_and_real_bhim_does_not(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("VT_API_KEY", raising=False)
+    fake_file = tmp_path / "fake_bhim.apk"
+    fake_file.write_bytes(b"PK\x03\x04fake")
+
+    mock_apk = MagicMock()
+    mock_apk.get_package.return_value = "com.fake.bhim"
+    mock_apk.get_androidversion_name.return_value = "1.0"
+    mock_apk.get_androidversion_code.return_value = "1"
+    mock_apk.get_app_name.return_value = "BHIM"
+    mock_apk.get_permissions.return_value = [
+        "android.permission.READ_SMS",
+        "android.permission.SYSTEM_ALERT_WINDOW",
+    ]
+    mock_apk.get_certificates_der_v3.return_value = [b"throwaway-cert"]
+    mock_apk.get_certificates_der_v2.return_value = []
+    mock_apk.get_certificates_der_v1.return_value = []
+    mock_apk.get_signature_names.return_value = []
+    mock_apk.get_android_manifest_xml.return_value = None
+    mock_apk.get_all_dex.return_value = [b"http://evil-drop.example.com/collect"]
+
+    with patch("engine.apk_analyzer.APK", return_value=mock_apk):
+        fake_result = analyze_apk(fake_file)
+
+    assert "APK-01" in {f.rule_id for f in fake_result.findings}
+    assert fake_result.level == "High risk"
+    assert fake_result.score >= 60
+
+    # Real BHIM package name must not trigger APK-01.
+    real_meta = _base_meta(
+        package_name="in.org.npci.upiapp",
+        app_label="BHIM",
+    )
+    assert check_apk_brand_impersonation(real_meta) is None
+
+
+def test_unverifiable_app_with_only_permission_url_points_is_unverified(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("VT_API_KEY", raising=False)
+    meta = _base_meta(
+        package_name="com.msf.kbank.mobile",
+        app_label="Kotak Bank",
+        permissions=[
+            "android.permission.READ_SMS",
+            "android.permission.READ_CONTACTS",
+        ],
+        strings=["http://api.example.com/v1"],
+    )
+    result = analyze_apk_metadata(meta)
+    assert result.details["cert_verification"] == "unverifiable"
+    assert result.score == 38
+    assert result.level == "Unverified"
+    assert (
+        result.summary
+        == "Publisher could not be verified. Permissions alone do not show an app is fake."
+    )
+
+
+def test_unverifiable_app_with_apk01_escalates_to_high_risk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("VT_API_KEY", raising=False)
+    meta = _base_meta(
+        package_name="com.fake.kotak",
+        app_label="Kotak Bank",
+        permissions=[
+            "android.permission.READ_SMS",
+            "android.permission.READ_CONTACTS",
+        ],
+        strings=["http://api.example.com/v1"],
+    )
+    result = analyze_apk_metadata(meta)
+    assert result.details["cert_verification"] == "unverifiable"
+    assert result.score == 73
+    assert result.level == "High risk"
