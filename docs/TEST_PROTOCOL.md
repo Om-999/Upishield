@@ -22,3 +22,5 @@ python eval/evaluate_real.py --split test --view host --final
 - Benign set contains Tranco pay-level domains only (homepage and /login), no legit subdomains or free-hosting sites.
 - Phishing feeds are weakly labeled; some phishing sits on popular domains and cannot be separated by hostname.
 - Offline mode understates live performance because URL-09 is disabled.
+
+Note: the freeze covers engine/url_analyzer.py, data/keywords.json and data/brands.json only. The UPI and APK modules are evaluated separately (scenario tests, APK sets).
