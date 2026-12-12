@@ -1,18 +1,42 @@
 ﻿=== UPIShield Offline Real-Data Evaluation (split=dev, view=host, n=539) ===
 Note: Offline mode evaluates static URL rules only (URL-09 WHOIS and redirect rules are disabled).
 Rewritten URLs (differing from original): 355
+Counts by (label, slice):
+  benign   | india_handmade: rows=  22, unique_hosts=  14
+  benign   | random        : rows= 348, unique_hosts= 174
+  phishing | india_keyword : rows=  19, unique_hosts=  17
+  phishing | random        : rows= 150, unique_hosts= 145
 
 --- Threshold >= 30 ---
 [HEADLINE slice=random] (n=498, phish=150, benign=348)
   TP=23 FP=0 FN=127 TN=348 | Precision=1.000 Recall=0.153 F1=0.266 Accuracy=0.745 FPR=0.0000 FP/1000=0.00
+[UNIQUE-HOST HEADLINE slice=random] (hosts=319, phish=145, benign=174)
+  TP=21 FP=0 FN=124 TN=174 | Precision=1.000 Recall=0.145 F1=0.253 Accuracy=0.611 FPR=0.0000 FP/1000=0.00
 [slice=india_keyword] (n=19, phish=19) TP=0 FN=19 Recall=0.000
 [slice=india_handmade] (n=22, benign=22) FP=0 TN=22 FPR=0.0000 FP/1000=0.00
 
 --- Threshold >= 60 ---
 [HEADLINE slice=random] (n=498, phish=150, benign=348)
   TP=0 FP=0 FN=150 TN=348 | Precision=0.000 Recall=0.000 F1=0.000 Accuracy=0.699 FPR=0.0000 FP/1000=0.00
+[UNIQUE-HOST HEADLINE slice=random] (hosts=319, phish=145, benign=174)
+  TP=0 FP=0 FN=145 TN=174 | Precision=0.000 Recall=0.000 F1=0.000 Accuracy=0.545 FPR=0.0000 FP/1000=0.00
 [slice=india_keyword] (n=19, phish=19) TP=0 FN=19 Recall=0.000
 [slice=india_handmade] (n=22, benign=22) FP=0 TN=22 FPR=0.0000 FP/1000=0.00
+
+--- Threshold Sweep (HEADLINE slice=random, dev only) ---
+  Thresh     n    TP    FP    FN    TN    Prec     Rec      FPR  FP/1000
+       5   498    84     8    66   340   0.913   0.560   0.0230    22.99
+      10   498    84     8    66   340   0.913   0.560   0.0230    22.99
+      15   498    47     0   103   348   1.000   0.313   0.0000     0.00
+      20   498    39     0   111   348   1.000   0.260   0.0000     0.00
+      25   498    33     0   117   348   1.000   0.220   0.0000     0.00
+      30   498    23     0   127   348   1.000   0.153   0.0000     0.00
+      35   498     0     0   150   348   0.000   0.000   0.0000     0.00
+      40   498     0     0   150   348   0.000   0.000   0.0000     0.00
+      50   498     0     0   150   348   0.000   0.000   0.0000     0.00
+      60   498     0     0   150   348   0.000   0.000   0.0000     0.00
+  Best by F1 (dev only, not a final result): threshold=5 (F1=0.694, P=0.913, R=0.560)
+  Largest recall with FPR<=0.01 (dev only, not a final result): threshold=15 (R=0.313, FPR=0.0000)
 
 --- Headline Phishing Recall Breakdown (threshold >= 30) ---
   raw_ip            : TP= 23 /  23 (Recall=1.000)
@@ -32,3 +56,9 @@ Rewritten URLs (differing from original): 355
 --- Top 20 False Negatives (showing 20 of 146) ---
 
 --- Top 20 False Positive Hostnames (total FP rows=0, unique hosts=0) ---
+
+--- Benign hosts where any scoring rule fired (n=4) ---
+  score= 10 host=1001games.com rules=URL-14
+  score= 10 host=galabet1115.com rules=URL-14
+  score= 10 host=n1bet.live rules=URL-06
+  score= 10 host=zj292302.com rules=URL-14
