@@ -1,0 +1,19 @@
+id,status,payload,min_level,max_level,must_fire,must_not_fire,pattern
+B01,expect,upi://pay?pa=demo-shop-test@okaxis&pn=Demo%20Sweet%20Shop&cu=INR,Low risk,Low risk,,UPI-01;UPI-02;UPI-03;UPI-04;UPI-05;UPI-07,normal merchant QR without amount
+B02,expect,upi://pay?pa=9000000001@ybl&pn=Test%20Friend&am=250&cu=INR&tn=dinner,Low risk,Low risk,,UPI-03;UPI-04;UPI-05,person to person payment with phone number VPA
+B03,expect,upi://pay?pa=demo-store-test@oksbi&pn=Demo%20Store&mc=5411&tr=TXN123456&am=1200.00&cu=INR&tn=Invoice%2042,Low risk,Low risk,,UPI-01;UPI-02;UPI-03;UPI-04;UPI-07,merchant QR with merchant code and reference
+B04,expect,upi://pay?pa=demo-furniture-test@okhdfcbank&pn=Demo%20Furniture&am=25000&cu=INR&tn=Sofa%20set,Low risk,Low risk,UPI-05,UPI-03;UPI-04,single weak signal (large amount) must not raise an alert
+B05,expect,https://www.phonepe.com/terms-conditions,Low risk,Low risk,,URL-02;URL-05;URL-12,QR holding an official https link
+B06,expect,upi://pay?pa=demo-telecom-test@okicici&pn=Demo%20Telecom%20Support&cu=INR,Low risk,Low risk,,UPI-03,business with Support in its name and a business style VPA
+S01,expect,upi://pay?pa=9000000002@ybl&pn=SBI%20Refund%20Desk&am=4999&cu=INR&tn=refund%20processing,Suspicious,High risk,UPI-03;UPI-04,,refund desk pretext with prefilled amount
+S02,expect,upi://pay?pa=9000000003@paytm&pn=Paytm%20Cashback%20Support&am=1&cu=INR&tn=claim%20cashback%20reward,Suspicious,High risk,UPI-03;UPI-04,,cashback bait with tiny prefilled amount
+S03,expect,upi://pay?pa=support-desk-demo@fakebankxyz&pn=Customer%20Support&am=2000&cu=INR&tn=verify%20account,Low risk,High risk,UPI-02,UPI-03,unknown PSP handle
+S04,expect,upi://pay?pa=notavpa&pn=Demo%20Payee&am=500&cu=INR,Low risk,High risk,UPI-01,,malformed VPA without a handle
+S05,expect,upi://pay?pa=demo-shop-test@okaxis&pn=Demo%20Shop&am=100&cu=USD,Low risk,High risk,UPI-07,,non INR currency
+S06,expect,upi://pay?pa=9000000004@ybl&pn=SBI%20Customer%20Care&am=10&cu=INR&tn=claim%20reward%20at%20https%3A%2F%2Fsbi-kyc-demo-update.top%2Flogin,Suspicious,High risk,UPI-03;UPI-04;URL-02,,payment request whose note hides a lookalike link
+S07,expect,upi://pay?pa=9000000005@ybl&pn=Income%20Tax%20Refund&am=15000&cu=INR&tn=urgent%20refund,High risk,High risk,UPI-03;UPI-04;UPI-05,,government refund pretext with large amount
+S08,known_gap,smsto:+910000000000:ACTIVATE,Suspicious,High risk,,,QR that opens the SMS app (device binding style trick)
+R01,expect,hello world,Low risk,Low risk,,,plain text payload must not crash or alarm
+R02,expect,upi://pay?pn=NoPayee&am=10&cu=INR,Low risk,High risk,UPI-01,,missing payee address must not crash
+R03,expect,upi://pay?pa=demo-cafe-test@okaxis&pn=Caf%C3%A9%20Demo&cu=INR,Low risk,Low risk,,UPI-01;UPI-03,percent encoded unicode in payee name
+R04,known_gap,upi://pay?pa=demo-shop-test@okaxis&pa=other-demo-test@ybl&pn=Demo&cu=INR,Suspicious,High risk,,,duplicated payee parameter is ambiguous and no rule exists yet
