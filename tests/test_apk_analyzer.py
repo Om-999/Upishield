@@ -629,3 +629,18 @@ def test_unverifiable_app_with_apk01_escalates_to_high_risk(
     assert result.details["cert_verification"] == "unverifiable"
     assert result.score == 73
     assert result.level == "High risk"
+
+
+def test_unverifiable_app_with_low_score_stays_low_risk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("VT_API_KEY", raising=False)
+    meta = _base_meta(
+        package_name="com.unknown.lowperm",
+        app_label="Simple App",
+        permissions=["android.permission.READ_SMS"],
+    )
+    result = analyze_apk_metadata(meta)
+    assert result.details["cert_verification"] == "unverifiable"
+    assert result.score == 15
+    assert result.level == "Low risk"

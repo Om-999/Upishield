@@ -22,8 +22,9 @@ DEFAULT_RESULTS_PATH = PROJECT_ROOT / "docs" / "RESULTS_UPI_SCENARIOS.txt"
 
 LEVEL_ORDER: dict[str, int] = {
     "Low risk": 0,
-    "Suspicious": 1,
-    "High risk": 2,
+    "Unverified": 1,
+    "Suspicious": 2,
+    "High risk": 3,
 }
 
 

@@ -120,7 +120,15 @@ def evaluate_urls(
                 }
             )
 
-    return compute_metrics(y_true, y_pred), rows
+    metrics = compute_metrics(y_true, y_pred)
+    y_pred_unverified_clean = [
+        0 if row["level"] == "Unverified" else row["pred"] for row in rows
+    ]
+    unverified_count = sum(1 for row in rows if row["level"] == "Unverified")
+    metrics["unverified_not_flagged"] = compute_metrics(y_true, y_pred_unverified_clean)
+    metrics["unverified_count"] = unverified_count
+    metrics["unverified_share"] = (unverified_count / len(rows)) if rows else 0.0
+    return metrics, rows
 
 
 def evaluate_apks(
@@ -163,7 +171,25 @@ def evaluate_apks(
             }
         )
 
-    return compute_metrics(y_true, y_pred), rows
+    metrics = compute_metrics(y_true, y_pred)
+    y_pred_unverified_clean = [
+        0 if row["level"] == "Unverified" else row["pred"] for row in rows
+    ]
+    unverified_count = sum(1 for row in rows if row["level"] == "Unverified")
+    metrics["unverified_not_flagged"] = compute_metrics(y_true, y_pred_unverified_clean)
+    metrics["unverified_count"] = unverified_count
+    metrics["unverified_share"] = (unverified_count / len(rows)) if rows else 0.0
+    return metrics, rows
+
+
+def _print_confusion_and_scores(metrics: dict[str, Any]) -> None:
+    print("Confusion Matrix:")
+    print(f"  TP: {metrics['tp']:3d} | FP: {metrics['fp']:3d}")
+    print(f"  FN: {metrics['fn']:3d} | TN: {metrics['tn']:3d}")
+    print(f"Precision: {metrics['precision']:.3f}")
+    print(f"Recall:    {metrics['recall']:.3f}")
+    print(f"F1 Score:  {metrics['f1']:.3f}")
+    print(f"Accuracy:  {metrics['accuracy']:.3f}")
 
 
 def print_report(
@@ -173,14 +199,24 @@ def print_report(
     include_vt: bool = False,
 ) -> None:
     """Print confusion matrix, precision/recall, and optional per-item table."""
-    print(f"\n=== {title} (n={metrics['total']}) ===")
-    print("Confusion Matrix:")
-    print(f"  TP: {metrics['tp']:3d} | FP: {metrics['fp']:3d}")
-    print(f"  FN: {metrics['fn']:3d} | TN: {metrics['tn']:3d}")
-    print(f"Precision: {metrics['precision']:.3f}")
-    print(f"Recall:    {metrics['recall']:.3f}")
-    print(f"F1 Score:  {metrics['f1']:.3f}")
-    print(f"Accuracy:  {metrics['accuracy']:.3f}")
+    has_unverified_breakdown = "unverified_not_flagged" in metrics
+    header_suffix = (
+        " [default: Unverified counted as flagged]"
+        if has_unverified_breakdown
+        else ""
+    )
+    print(f"\n=== {title}{header_suffix} (n={metrics['total']}) ===")
+    _print_confusion_and_scores(metrics)
+
+    if has_unverified_breakdown:
+        unverified_count = int(metrics.get("unverified_count", 0))
+        unverified_share = float(metrics.get("unverified_share", 0.0))
+        print(
+            f"\nUnverified APKs: {unverified_count}/{metrics['total']} "
+            f"({unverified_share:.1%})"
+        )
+        print(f"\n=== {title} [Unverified treated as NOT flagged] (n={metrics['total']}) ===")
+        _print_confusion_and_scores(metrics["unverified_not_flagged"])
 
     if include_vt and rows:
         print("\nAPK vs VirusTotal Comparison:")
