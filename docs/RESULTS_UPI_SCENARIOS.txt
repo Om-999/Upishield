@@ -1,0 +1,22 @@
+id  | status    | level      | score | fired rules                        | result | reason
+----+-----------+------------+-------+------------------------------------+--------+------------------------------------
+B01 | expect    | Low risk   | 0     | -                                  | PASS   |
+B02 | expect    | Low risk   | 0     | -                                  | PASS   |
+B03 | expect    | Low risk   | 0     | -                                  | PASS   |
+B04 | expect    | Low risk   | 10    | UPI-05                             | PASS   |
+B05 | expect    | Low risk   | 0     | -                                  | PASS   |
+B06 | expect    | Low risk   | 0     | -                                  | PASS   |
+S01 | expect    | Suspicious | 50    | UPI-03;UPI-04                      | PASS   |
+S02 | expect    | Suspicious | 50    | UPI-03;UPI-04                      | PASS   |
+S03 | expect    | Suspicious | 35    | UPI-02;UPI-04                      | PASS   |
+S04 | expect    | Low risk   | 20    | UPI-01                             | PASS   |
+S05 | expect    | Low risk   | 15    | UPI-07                             | PASS   |
+S06 | expect    | High risk  | 95    | UPI-03;UPI-04;URL-02;URL-06;URL-07 | PASS   |
+S07 | expect    | High risk  | 60    | UPI-03;UPI-04;UPI-05               | PASS   |
+S08 | known_gap | Low risk   | 0     | -                                  | GAP    | level Low risk below min Suspicious
+R01 | expect    | Low risk   | 0     | -                                  | PASS   |
+R02 | expect    | Low risk   | 20    | UPI-01                             | PASS   |
+R03 | expect    | Low risk   | 0     | -                                  | PASS   |
+R04 | known_gap | Low risk   | 0     | -                                  | GAP    | level Low risk below min Suspicious
+
+Totals: PASS=16  FAIL=0  GAP=2  GAP-CLOSED=0
