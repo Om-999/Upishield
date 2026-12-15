@@ -111,6 +111,21 @@ _BENIGN_HTTP_HOSTS = {
     "purl.org",
     "localhost",
     "127.0.0.1",
+    "xml.org",
+    "schema.org",
+    "slf4j.org",
+    "www.slf4j.org",
+    "g.co",
+    "goo.gl",
+    "bit.ly",
+    "acs.amazonaws.com",
+    "example.com",
+    "www.example.com",
+    "google.com",
+    "www.google.com",
+    "play.google.com",
+    "google-analytics.com",
+    "www.google-analytics.com",
 }
 
 _FORMAT_PLACEHOLDER_PATTERN = re.compile(r"%(?:\d+\$)?[sdifuxXoOeEgGaAcbn%]")
@@ -118,6 +133,7 @@ _REAL_HOSTNAME_PATTERN = re.compile(
     r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.[a-z]{2,}$"
 )
 _VERIFIED_INFO_RULES = {"APK-03", "APK-08", "APK-09", "APK-11"}
+_UNVERIFIED_PERMISSION_RULES = {"APK-03", "APK-08", "APK-11"}
 _VERIFIED_INFO_TITLES: dict[str, str] = {
     "APK-03": "Requests SMS permissions (informational)",
     "APK-08": "Requests contacts or call-log permissions (informational)",
@@ -516,11 +532,12 @@ def _is_real_hostname(hostname: str) -> bool:
     return _is_ip_host(hostname) or bool(_REAL_HOSTNAME_PATTERN.match(hostname))
 
 
-def _find_suspicious_urls(meta: ApkMetadata) -> tuple[list[str], list[str]]:
-    """Return (reasons, matched_urls) for APK-09."""
+def _find_suspicious_urls(meta: ApkMetadata) -> tuple[list[str], list[str], bool]:
+    """Return (reasons, matched_urls, has_high_risk_endpoint) for APK-09."""
     reasons: list[str] = []
     matched_urls: list[str] = []
     seen_urls: set[str] = set()
+    has_high_risk = False
 
     for text in meta.strings:
         for url in _URL_STR_PATTERN.findall(text):
@@ -537,8 +554,10 @@ def _find_suspicious_urls(meta: ApkMetadata) -> tuple[list[str], list[str]]:
             reason: str | None = None
             if "api.telegram.org/bot" in url.lower():
                 reason = "Telegram bot API URL"
+                has_high_risk = True
             elif _is_ip_host(host):
                 reason = f"raw IP endpoint ({host})"
+                has_high_risk = True
             elif parsed.scheme.lower() == "http":
                 reason = f"unencrypted HTTP endpoint ({host})"
 
@@ -548,16 +567,19 @@ def _find_suspicious_urls(meta: ApkMetadata) -> tuple[list[str], list[str]]:
                     seen_urls.add(url)
                     matched_urls.append(url)
 
-    return list(dict.fromkeys(reasons)), matched_urls
+    return list(dict.fromkeys(reasons)), matched_urls, has_high_risk
 
 
 def check_apk_suspicious_strings(meta: ApkMetadata) -> Finding | None:
-    """APK-09: Detect Telegram bot URLs, raw IPs, or non-HTTPS endpoints."""
-    unique_reasons, _ = _find_suspicious_urls(meta)
-    if unique_reasons:
+    """APK-09: Flag Telegram/raw-IP URLs (15 pts) or plain HTTP links (0 pts info)."""
+    unique_reasons, _, has_high_risk = _find_suspicious_urls(meta)
+    if not unique_reasons:
+        return None
+
+    if has_high_risk:
         return Finding(
             rule_id="APK-09",
-            title="Suspicious server links hidden inside the app",
+            title="Contains hard-coded IP or Telegram bot URLs",
             severity="high",
             points=15,
             explanation=(
@@ -566,7 +588,17 @@ def check_apk_suspicious_strings(meta: ApkMetadata) -> Finding | None:
                 "send stolen data."
             ),
         )
-    return None
+
+    return Finding(
+        rule_id="APK-09",
+        title="Contains non-HTTPS links (informational)",
+        severity="info",
+        points=0,
+        explanation=(
+            f"This app contains unencrypted HTTP links "
+            f"({', '.join(unique_reasons[:3])})."
+        ),
+    )
 
 
 def check_apk_debug_or_unsigned(meta: ApkMetadata) -> Finding | None:
@@ -586,21 +618,25 @@ def check_apk_debug_or_unsigned(meta: ApkMetadata) -> Finding | None:
     return None
 
 
-def check_apk_excessive_dangerous_permissions(meta: ApkMetadata) -> Finding | None:
-    """APK-11: Flag APKs requesting 6 or more other dangerous-group permissions."""
-    dangerous = sorted(
+def _get_other_dangerous_permissions(meta: ApkMetadata) -> list[str]:
+    """Return dangerous-group permissions excluding those already scored individually."""
+    return sorted(
         (_DANGEROUS_PERMISSIONS - _ALREADY_SCORED_PERMISSIONS) & set(meta.permissions)
     )
+
+
+def check_apk_excessive_dangerous_permissions(meta: ApkMetadata) -> Finding | None:
+    """APK-11: Informational note when 6 or more other dangerous-group permissions are requested."""
+    dangerous = _get_other_dangerous_permissions(meta)
     if len(dangerous) >= DANGEROUS_PERMISSION_THRESHOLD:
         return Finding(
             rule_id="APK-11",
-            title=f"Requests {len(dangerous)} sensitive permissions",
-            severity="medium",
-            points=10,
+            title=f"Requests {len(dangerous)} sensitive permissions (informational)",
+            severity="info",
+            points=0,
             explanation=(
                 f"This app asks for {len(dangerous)} sensitive permissions "
-                "(such as SMS, contacts, location, or camera), which is much "
-                "more than a typical utility needs."
+                "(such as location, camera, microphone, or storage)."
             ),
         )
     return None
@@ -720,7 +756,8 @@ def analyze_apk_metadata(meta: ApkMetadata) -> AnalysisResult:
                 )
             findings.append(finding)
 
-    _, suspicious_urls = _find_suspicious_urls(meta)
+    _, suspicious_urls, _ = _find_suspicious_urls(meta)
+    dangerous_permissions = _get_other_dangerous_permissions(meta)
     details: dict[str, Any] = {
         "package_name": meta.package_name,
         "version": meta.version_name,
@@ -731,6 +768,7 @@ def analyze_apk_metadata(meta: ApkMetadata) -> AnalysisResult:
         "signing_certs_sha256": meta.cert_sha256_list,
         "cert_verification": cert_status,
         "permissions": meta.permissions,
+        "dangerous_permission_count": len(dangerous_permissions),
         "suspicious_urls": suspicious_urls,
     }
 
@@ -746,7 +784,7 @@ def analyze_apk_metadata(meta: ApkMetadata) -> AnalysisResult:
         result.level == "Suspicious"
         and cert_status == "unverifiable"
         and positive_rules
-        and positive_rules <= _VERIFIED_INFO_RULES
+        and positive_rules <= _UNVERIFIED_PERMISSION_RULES
     ):
         result = result.model_copy(
             update={

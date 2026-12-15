@@ -226,12 +226,33 @@ def test_apk09_suspicious_strings_positive() -> None:
     for endpoint in [
         "https://api.telegram.org/bot123456:ABC/sendMessage",
         "https://45.133.1.10:8080/upload",
-        "http://c2.evil-server.com/collect",
     ]:
         finding = check_apk_suspicious_strings(_base_meta(strings=[endpoint]))
         assert finding is not None
         assert finding.rule_id == "APK-09"
         assert finding.points == 15
+        assert finding.severity == "high"
+        assert finding.title == "Contains hard-coded IP or Telegram bot URLs"
+
+
+def test_apk09_plain_http_domain_is_zero_point_info() -> None:
+    finding = check_apk_suspicious_strings(
+        _base_meta(strings=["http://some-domain.org/collect"])
+    )
+    assert finding is not None
+    assert finding.rule_id == "APK-09"
+    assert finding.points == 0
+    assert finding.severity == "info"
+    assert finding.title == "Contains non-HTTPS links (informational)"
+
+
+def test_apk09_slf4j_ignored() -> None:
+    assert (
+        check_apk_suspicious_strings(
+            _base_meta(strings=["http://www.slf4j.org/codes.html"])
+        )
+        is None
+    )
 
 
 def test_apk09_benign_strings_negative() -> None:
@@ -279,7 +300,8 @@ def test_apk11_dangerous_permissions_positive() -> None:
     finding = check_apk_excessive_dangerous_permissions(_base_meta(permissions=perms))
     assert finding is not None
     assert finding.rule_id == "APK-11"
-    assert finding.points == 10
+    assert finding.points == 0
+    assert finding.severity == "info"
 
 
 def test_apk11_excludes_already_scored_permissions() -> None:
@@ -465,7 +487,7 @@ def test_unknown_package_behaviour_unchanged(monkeypatch: pytest.MonkeyPatch) ->
             "android.permission.READ_SMS",
             "android.permission.READ_CONTACTS",
         ],
-        strings=["http://collect.example.com/api"],
+        strings=["http://collect.some-domain.org/api"],
     )
     result = analyze_apk_metadata(meta)
     assert result.details["cert_verification"] == "unverifiable"
@@ -473,13 +495,10 @@ def test_unknown_package_behaviour_unchanged(monkeypatch: pytest.MonkeyPatch) ->
     assert "APK-02" not in by_id
     assert by_id["APK-03"].points == 15
     assert by_id["APK-08"].points == 8
-    assert by_id["APK-09"].points == 15
-    assert result.score == 38
-    assert result.level == "Unverified"
-    assert (
-        result.summary
-        == "Publisher could not be verified. Permissions alone do not show an app is fake."
-    )
+    assert by_id["APK-09"].points == 0
+    assert by_id["APK-09"].severity == "info"
+    assert result.score == 23
+    assert result.level == "Low risk"
 
 
 def test_bhim_legit_sample_verified_and_info_permissions(
@@ -532,7 +551,7 @@ def test_verified_apk09_uses_neutral_title_while_unverified_keeps_warning_title(
         cert_sha256_list=[
             "dfc31887e1b4c91ff18cc757de348beec88eae98500a5f7cc2c4095d4c27421a"
         ],
-        strings=["http://example.com/info"],
+        strings=["http://45.133.1.10/info"],
     )
     verified_res = analyze_apk_metadata(verified_meta)
     verified_apk09 = next(f for f in verified_res.findings if f.rule_id == "APK-09")
@@ -543,12 +562,12 @@ def test_verified_apk09_uses_neutral_title_while_unverified_keeps_warning_title(
     unverified_meta = _base_meta(
         package_name="com.unknown.app",
         app_label="Unknown App",
-        strings=["http://example.com/info"],
+        strings=["http://45.133.1.10/info"],
     )
     unverified_res = analyze_apk_metadata(unverified_meta)
     unverified_apk09 = next(f for f in unverified_res.findings if f.rule_id == "APK-09")
     assert unverified_apk09.points == 15
-    assert unverified_apk09.title == "Suspicious server links hidden inside the app"
+    assert unverified_apk09.title == "Contains hard-coded IP or Telegram bot URLs"
 
 
 def test_apk01_bhim_impersonation_scores_high_risk_and_real_bhim_does_not(
@@ -589,7 +608,7 @@ def test_apk01_bhim_impersonation_scores_high_risk_and_real_bhim_does_not(
     assert check_apk_brand_impersonation(real_meta) is None
 
 
-def test_unverifiable_app_with_only_permission_url_points_is_unverified(
+def test_unverifiable_app_with_ip_apk09_stays_suspicious_not_unverified(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("VT_API_KEY", raising=False)
@@ -600,16 +619,38 @@ def test_unverifiable_app_with_only_permission_url_points_is_unverified(
             "android.permission.READ_SMS",
             "android.permission.READ_CONTACTS",
         ],
-        strings=["http://api.example.com/v1"],
+        strings=["http://45.133.1.10/collect"],
     )
     result = analyze_apk_metadata(meta)
     assert result.details["cert_verification"] == "unverifiable"
     assert result.score == 38
-    assert result.level == "Unverified"
-    assert (
-        result.summary
-        == "Publisher could not be verified. Permissions alone do not show an app is fake."
+    assert result.level == "Suspicious"
+
+
+def test_unverifiable_app_with_only_permission_url_info_stays_low_risk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("VT_API_KEY", raising=False)
+    meta = _base_meta(
+        package_name="com.msf.kbank.mobile",
+        app_label="Kotak Bank",
+        permissions=[
+            "android.permission.READ_SMS",
+            "android.permission.READ_CONTACTS",
+            "android.permission.CAMERA",
+            "android.permission.ACCESS_FINE_LOCATION",
+            "android.permission.RECORD_AUDIO",
+            "android.permission.READ_PHONE_STATE",
+            "android.permission.CALL_PHONE",
+            "android.permission.READ_EXTERNAL_STORAGE",
+        ],
+        strings=["http://api.some-domain.org/v1"],
     )
+    result = analyze_apk_metadata(meta)
+    assert result.details["cert_verification"] == "unverifiable"
+    assert result.details["dangerous_permission_count"] == 6
+    assert result.score == 23
+    assert result.level == "Low risk"
 
 
 def test_unverifiable_app_with_apk01_escalates_to_high_risk(
@@ -623,7 +664,7 @@ def test_unverifiable_app_with_apk01_escalates_to_high_risk(
             "android.permission.READ_SMS",
             "android.permission.READ_CONTACTS",
         ],
-        strings=["http://api.example.com/v1"],
+        strings=["http://45.133.1.10/collect"],
     )
     result = analyze_apk_metadata(meta)
     assert result.details["cert_verification"] == "unverifiable"
