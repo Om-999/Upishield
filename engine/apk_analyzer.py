@@ -110,7 +110,6 @@ _BENIGN_HTTP_HOSTS = {
     "creativecommons.org",
     "purl.org",
     "localhost",
-    "127.0.0.1",
     "xml.org",
     "schema.org",
     "slf4j.org",
@@ -126,6 +125,20 @@ _BENIGN_HTTP_HOSTS = {
     "play.google.com",
     "google-analytics.com",
     "www.google-analytics.com",
+}
+
+_PUBLIC_DNS_RESOLVER_IPS = {
+    "1.1.1.1",
+    "1.0.0.1",
+    "8.8.8.8",
+    "8.8.4.4",
+    "9.9.9.9",
+    "149.112.112.112",
+    "2001:4860:4860::8888",
+    "2001:4860:4860::8844",
+    "2606:4700:4700::1111",
+    "2606:4700:4700::1001",
+    "2620:fe::fe",
 }
 
 _FORMAT_PLACEHOLDER_PATTERN = re.compile(r"%(?:\d+\$)?[sdifuxXoOeEgGaAcbn%]")
@@ -520,24 +533,30 @@ def check_apk_contacts_call_log(meta: ApkMetadata) -> Finding | None:
     return None
 
 
-def _is_ip_host(hostname: str) -> bool:
+def _parse_ip_host(hostname: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     try:
-        ipaddress.ip_address(hostname.strip("[]"))
-        return True
+        return ipaddress.ip_address(hostname.strip("[]"))
     except ValueError:
-        return False
+        return None
+
+
+def _is_ip_host(hostname: str) -> bool:
+    return _parse_ip_host(hostname) is not None
 
 
 def _is_real_hostname(hostname: str) -> bool:
     return _is_ip_host(hostname) or bool(_REAL_HOSTNAME_PATTERN.match(hostname))
 
 
-def _find_suspicious_urls(meta: ApkMetadata) -> tuple[list[str], list[str], bool]:
-    """Return (reasons, matched_urls, has_high_risk_endpoint) for APK-09."""
+def _find_suspicious_urls(
+    meta: ApkMetadata,
+) -> tuple[list[str], list[str], bool, bool]:
+    """Return (reasons, matched_urls, has_high_risk, has_info_ip) for APK-09."""
     reasons: list[str] = []
     matched_urls: list[str] = []
     seen_urls: set[str] = set()
     has_high_risk = False
+    has_info_ip = False
 
     for text in meta.strings:
         for url in _URL_STR_PATTERN.findall(text):
@@ -552,12 +571,18 @@ def _find_suspicious_urls(meta: ApkMetadata) -> tuple[list[str], list[str], bool
                 continue
 
             reason: str | None = None
+            ip_obj = _parse_ip_host(host)
             if "api.telegram.org/bot" in url.lower():
                 reason = "Telegram bot API URL"
                 has_high_risk = True
-            elif _is_ip_host(host):
-                reason = f"raw IP endpoint ({host})"
-                has_high_risk = True
+            elif ip_obj is not None:
+                normalized_ip = str(ip_obj)
+                if ip_obj.is_global and normalized_ip not in _PUBLIC_DNS_RESOLVER_IPS:
+                    reason = f"raw IP endpoint ({normalized_ip})"
+                    has_high_risk = True
+                else:
+                    reason = f"internal/allowlisted IP endpoint ({normalized_ip})"
+                    has_info_ip = True
             elif parsed.scheme.lower() == "http":
                 reason = f"unencrypted HTTP endpoint ({host})"
 
@@ -567,12 +592,12 @@ def _find_suspicious_urls(meta: ApkMetadata) -> tuple[list[str], list[str], bool
                     seen_urls.add(url)
                     matched_urls.append(url)
 
-    return list(dict.fromkeys(reasons)), matched_urls, has_high_risk
+    return list(dict.fromkeys(reasons)), matched_urls, has_high_risk, has_info_ip
 
 
 def check_apk_suspicious_strings(meta: ApkMetadata) -> Finding | None:
-    """APK-09: Flag Telegram/raw-IP URLs (15 pts) or plain HTTP links (0 pts info)."""
-    unique_reasons, _, has_high_risk = _find_suspicious_urls(meta)
+    """APK-09: Flag Telegram/public-IP URLs (15 pts) or local-IP/HTTP links (0 pts info)."""
+    unique_reasons, _, has_high_risk, has_info_ip = _find_suspicious_urls(meta)
     if not unique_reasons:
         return None
 
@@ -589,13 +614,18 @@ def check_apk_suspicious_strings(meta: ApkMetadata) -> Finding | None:
             ),
         )
 
+    info_title = (
+        "Contains internal/non-routable IP URLs (informational)"
+        if has_info_ip
+        else "Contains non-HTTPS links (informational)"
+    )
     return Finding(
         rule_id="APK-09",
-        title="Contains non-HTTPS links (informational)",
+        title=info_title,
         severity="info",
         points=0,
         explanation=(
-            f"This app contains unencrypted HTTP links "
+            f"This app contains informational endpoints "
             f"({', '.join(unique_reasons[:3])})."
         ),
     )
@@ -756,7 +786,7 @@ def analyze_apk_metadata(meta: ApkMetadata) -> AnalysisResult:
                 )
             findings.append(finding)
 
-    _, suspicious_urls, _ = _find_suspicious_urls(meta)
+    _, suspicious_urls, _, _ = _find_suspicious_urls(meta)
     dangerous_permissions = _get_other_dangerous_permissions(meta)
     details: dict[str, Any] = {
         "package_name": meta.package_name,

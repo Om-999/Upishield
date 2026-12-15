@@ -235,6 +235,45 @@ def test_apk09_suspicious_strings_positive() -> None:
         assert finding.title == "Contains hard-coded IP or Telegram bot URLs"
 
 
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "http://10.0.2.2:8000",
+        "http://192.168.1.4:8000",
+        "http://10.10.1.5:80",
+        "http://127.0.0.1:8080",
+        "http://0.0.0.0:8000",
+        "https://1.1.1.1/dns-query",
+        "https://8.8.8.8/resolve",
+        "https://[2001:4860:4860::8888]/resolve",
+    ],
+)
+def test_apk09_non_global_and_dns_resolver_ips_are_zero_point_info(
+    endpoint: str,
+) -> None:
+    meta = _base_meta(strings=[endpoint])
+    finding = check_apk_suspicious_strings(meta)
+    assert finding is not None
+    assert finding.rule_id == "APK-09"
+    assert finding.points == 0
+    assert finding.severity == "info"
+    assert finding.title == "Contains internal/non-routable IP URLs (informational)"
+
+    res = analyze_apk_metadata(meta)
+    assert res.score == 0
+    assert endpoint in res.details["suspicious_urls"]
+
+
+def test_apk09_public_non_allowlisted_ip_scores_15() -> None:
+    finding = check_apk_suspicious_strings(
+        _base_meta(strings=["http://93.184.216.34:8091/"])
+    )
+    assert finding is not None
+    assert finding.rule_id == "APK-09"
+    assert finding.points == 15
+    assert finding.severity == "high"
+
+
 def test_apk09_plain_http_domain_is_zero_point_info() -> None:
     finding = check_apk_suspicious_strings(
         _base_meta(strings=["http://some-domain.org/collect"])
