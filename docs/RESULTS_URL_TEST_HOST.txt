@@ -1,0 +1,43 @@
+﻿=== UPIShield Offline Real-Data Evaluation (split=test, view=host, n=634) ===
+Note: Offline mode evaluates static URL rules only (URL-09 WHOIS and redirect rules are disabled).
+Rewritten URLs (differing from original): 402
+Counts by (label, slice):
+  benign   | india_handmade: rows=  15, unique_hosts=  12
+  benign   | random        : rows= 452, unique_hosts= 226
+  phishing | india_keyword : rows=  17, unique_hosts=  15
+  phishing | random        : rows= 150, unique_hosts= 146
+
+--- Threshold >= 30 ---
+[HEADLINE slice=random] (n=602, phish=150, benign=452)
+  TP=19 FP=0 FN=131 TN=452 | Precision=1.000 Recall=0.127 (19/150, 95% CI 0.083-0.189) F1=0.225 Accuracy=0.782 FPR=0.0000 (0/452, 95% CI 0.0000-0.0084) FP/1000=0.00 (0/452, 95% CI 0.00-8.43)
+[UNIQUE-HOST HEADLINE slice=random] (hosts=372, phish=146, benign=226)
+  TP=18 FP=0 FN=128 TN=226 | Precision=1.000 Recall=0.123 (18/146, 95% CI 0.079-0.186) F1=0.220 Accuracy=0.656 FPR=0.0000 (0/226, 95% CI 0.0000-0.0167) FP/1000=0.00 (0/226, 95% CI 0.00-16.71)
+[slice=india_keyword] (n=17, phish=17) TP=1 FN=16 Recall=0.059 (1/17, 95% CI 0.010-0.270)
+[slice=india_handmade] (n=15, benign=15) FP=0 TN=15 FPR=0.0000 (0/15, 95% CI 0.0000-0.2039) FP/1000=0.00 (0/15, 95% CI 0.00-203.89)
+
+--- Threshold >= 60 ---
+[HEADLINE slice=random] (n=602, phish=150, benign=452)
+  TP=0 FP=0 FN=150 TN=452 | Precision=0.000 Recall=0.000 (0/150, 95% CI 0.000-0.025) F1=0.000 Accuracy=0.751 FPR=0.0000 (0/452, 95% CI 0.0000-0.0084) FP/1000=0.00 (0/452, 95% CI 0.00-8.43)
+[UNIQUE-HOST HEADLINE slice=random] (hosts=372, phish=146, benign=226)
+  TP=0 FP=0 FN=146 TN=226 | Precision=0.000 Recall=0.000 (0/146, 95% CI 0.000-0.026) F1=0.000 Accuracy=0.608 FPR=0.0000 (0/226, 95% CI 0.0000-0.0167) FP/1000=0.00 (0/226, 95% CI 0.00-16.71)
+[slice=india_keyword] (n=17, phish=17) TP=0 FN=17 Recall=0.000 (0/17, 95% CI 0.000-0.184)
+[slice=india_handmade] (n=15, benign=15) FP=0 TN=15 FPR=0.0000 (0/15, 95% CI 0.0000-0.2039) FP/1000=0.00 (0/15, 95% CI 0.00-203.89)
+
+--- Headline Phishing Recall Breakdown (threshold >= 30) ---
+  raw_ip            : TP= 19 /  19 (Recall=1.000 (19/19, 95% CI 0.832-1.000))
+  on_popular_domain : TP=  0 /  36 (Recall=0.000 (0/36, 95% CI 0.000-0.096))
+  dedicated_domain  : TP=  0 /  95 (Recall=0.000 (0/95, 95% CI 0.000-0.039))
+
+--- Per-Rule Firing Table ---
+  Rule        PhishN  PhishPts  BenignN  BenignPts
+  BANK-IN          0         0        5          0
+  URL-05          20       600        0          0
+  URL-06          22       220        6         60
+  URL-07           2        20        0          0
+  URL-09         147         0      467          0
+  URL-13          19       285        0          0
+  URL-14          27       270        4         40
+
+--- Top 20 False Negatives (showing 20 of 147) ---
+
+--- Top 20 False Positive Hostnames (total FP rows=0, unique hosts=0) ---
