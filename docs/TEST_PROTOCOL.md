@@ -24,3 +24,12 @@ python eval/evaluate_real.py --split test --view host --final
 - Offline mode understates live performance because URL-09 is disabled.
 
 Note: the freeze covers engine/url_analyzer.py, data/keywords.json and data/brands.json only. The UPI and APK modules are evaluated separately (scenario tests, APK sets).
+
+## Addendum (written before the test split was run, 2026-12-16 17:03)
+
+- URL rule code under test: engine/url_analyzer.py and data/keywords.json, last changed in commit 1f0f40b (tag rules-frozen-v1).
+- data/brands.json changed after the freeze only in APK fields (package names and certificate hashes). No URL field (domains, related_domains, keywords) changed.
+- eval/evaluate_real.py (last changed in commit 618f224) gained 95 percent Wilson intervals after this protocol was written and before the test split was run. That commit changed no metric, rule or threshold.
+- Reporting: for the false-positive rate the headline interval is the unique-host one (the homepage and /login rows of one benign host count once). Row-based numbers are printed as well and are labelled as less conservative.
+- The only run is: python eval/evaluate_real.py --split test --view host --final. Any run with --force is post-hoc and is reported as such.
+- Threshold 30 is the headline and 60 is secondary. Nothing is tuned after the result is seen.
