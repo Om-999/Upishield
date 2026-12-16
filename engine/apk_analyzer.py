@@ -24,6 +24,7 @@ try:
 except ImportError:
     pass
 
+from engine.apk_verifier import verify_apk_signature
 from engine.models import AnalysisResult, Finding
 from engine.scoring import score_findings
 
@@ -174,6 +175,9 @@ class ApkMetadata:
     has_accessibility_service: bool = False
     has_device_admin: bool = False
     strings: list[str] = field(default_factory=list)
+    signature_verification_status: str = "verified"
+    signature_scheme: str | None = None
+    verified_cert_sha256_list: list[str] = field(default_factory=list)
 
 
 @lru_cache(maxsize=1)
@@ -184,10 +188,12 @@ def load_apk_brands_config() -> dict[str, dict[str, Any]]:
 
     normalized: dict[str, dict[str, Any]] = {}
     for brand, info in data.items():
-        packages = {
-            pkg: [h.lower() for h in hashes]
-            for pkg, hashes in info.get("packages", {}).items()
-        }
+        packages: dict[str, list[str]] = {}
+        for pkg, hashes in info.get("packages", {}).items():
+            if isinstance(hashes, str):
+                packages[pkg] = [hashes.lower()] if hashes else []
+            else:
+                packages[pkg] = [h.lower() for h in hashes]
         normalized[brand] = {
             "packages": packages,
             "keywords": [kw.lower() for kw in info.get("keywords", [])],
@@ -318,8 +324,14 @@ def extract_apk_metadata(apk_path: str | Path) -> ApkMetadata:
 
     file_sha256 = _compute_file_sha256(path)
     apk = APK(str(path))
+    sig_result = verify_apk_signature(path)
 
     cert_hashes, is_debug = _extract_cert_info(apk)
+    effective_certs = (
+        sig_result.signer_cert_sha256_list
+        if sig_result.status == "verified" and sig_result.signer_cert_sha256_list
+        else cert_hashes
+    )
     has_accessibility, has_device_admin = _detect_manifest_components(apk)
     permissions = sorted(set(apk.get_permissions() or []))
     strings = _extract_dex_urls(apk)
@@ -332,12 +344,15 @@ def extract_apk_metadata(apk_path: str | Path) -> ApkMetadata:
         version_code=str(apk.get_androidversion_code() or ""),
         app_label=(apk.get_app_name() or "").strip(),
         permissions=permissions,
-        cert_sha256_list=cert_hashes,
-        is_signed=bool(cert_hashes),
+        cert_sha256_list=effective_certs,
+        is_signed=bool(effective_certs),
         is_debug_cert=is_debug,
         has_accessibility_service=has_accessibility,
         has_device_admin=has_device_admin,
         strings=strings,
+        signature_verification_status=sig_result.status,
+        signature_scheme=sig_result.scheme,
+        verified_cert_sha256_list=sig_result.signer_cert_sha256_list,
     )
 
 
@@ -373,29 +388,63 @@ def check_apk_brand_impersonation(meta: ApkMetadata) -> Finding | None:
     return None
 
 
-def get_cert_verification_status(meta: ApkMetadata) -> tuple[str, str | None]:
-    """Return (status, brand_name) where status is verified, mismatch, or unverifiable."""
-    if not meta.package_name:
-        return "unverifiable", None
-
+def _lookup_brand_package(
+    package_name: str,
+) -> tuple[str | None, list[str]]:
+    if not package_name:
+        return None, []
     brands = load_apk_brands_config()
     for brand_name, info in brands.items():
-        if meta.package_name not in info["packages"]:
-            continue
-        expected_hashes = info["packages"][meta.package_name]
-        if not expected_hashes:
-            return "unverifiable", brand_name
-        actual = {h.lower() for h in meta.cert_sha256_list}
-        if actual & set(expected_hashes):
-            return "verified", brand_name
-        return "mismatch", brand_name
+        if package_name in info["packages"]:
+            return brand_name, info["packages"][package_name]
+    return None, []
 
-    return "unverifiable", None
+
+def get_cert_verification_status(meta: ApkMetadata) -> tuple[str, str | None]:
+    """Return (status, brand_name): verified, mismatch, signature_invalid, or unverifiable."""
+    brand_name, expected_hashes = _lookup_brand_package(meta.package_name)
+
+    if meta.signature_verification_status == "invalid":
+        return "signature_invalid", brand_name
+    if meta.signature_verification_status in {"unverifiable", "unsigned"}:
+        return "unverifiable", brand_name
+    if brand_name is None or not expected_hashes:
+        return "unverifiable", brand_name
+
+    certs_for_pin = meta.verified_cert_sha256_list or meta.cert_sha256_list
+    actual = {h.lower() for h in certs_for_pin}
+    if actual & set(expected_hashes):
+        return "verified", brand_name
+    return "mismatch", brand_name
 
 
 def check_apk_cert_mismatch(meta: ApkMetadata) -> Finding | None:
-    """APK-02: Verify signing cert against pinned hashes (verified/mismatch/unverifiable)."""
+    """APK-02: Cryptographic signature verification + pin comparison."""
     status, brand_name = get_cert_verification_status(meta)
+    _, expected_hashes = _lookup_brand_package(meta.package_name)
+
+    if status == "signature_invalid":
+        if brand_name is not None and expected_hashes:
+            return Finding(
+                rule_id="APK-02",
+                title=f"Invalid {brand_name} signature (APK may have been modified)",
+                severity="high",
+                points=60,
+                explanation=(
+                    f"This app claims to be {brand_name}, but its digital signature "
+                    "is invalid. The APK file may have been modified or tampered with."
+                ),
+            )
+        return Finding(
+            rule_id="APK-02",
+            title="Signature does not verify",
+            severity="info",
+            points=0,
+            explanation=(
+                "The APK's digital signature did not pass cryptographic verification."
+            ),
+        )
+
     if brand_name is None:
         return None
 
@@ -407,7 +456,7 @@ def check_apk_cert_mismatch(meta: ApkMetadata) -> Finding | None:
             points=0,
             explanation=(
                 f"This app uses the official {brand_name} package name and its "
-                "signing certificate matches the known official fingerprint."
+                "verified signing certificate matches the known official fingerprint."
             ),
         )
 
@@ -424,15 +473,24 @@ def check_apk_cert_mismatch(meta: ApkMetadata) -> Finding | None:
             ),
         )
 
+    title = (
+        "Cannot verify signing certificate (no reference hash available)"
+        if not expected_hashes
+        else "Cannot verify signing certificate (signature verification unavailable)"
+    )
+    explanation = (
+        f"This app uses the official {brand_name} package name, "
+        "but no reference signing certificate hash is available to verify it."
+        if not expected_hashes
+        else f"This app uses the official {brand_name} package name, "
+        "but its signature scheme could not be verified in this environment."
+    )
     return Finding(
         rule_id="APK-02",
-        title="Cannot verify signing certificate (no reference hash available)",
+        title=title,
         severity="low",
         points=0,
-        explanation=(
-            f"This app uses the official {brand_name} package name, "
-            "but no reference signing certificate hash is available to verify it."
-        ),
+        explanation=explanation,
     )
 
 
@@ -797,6 +855,7 @@ def analyze_apk_metadata(meta: ApkMetadata) -> AnalysisResult:
         "signing_cert_sha256": meta.cert_sha256_list[0] if meta.cert_sha256_list else None,
         "signing_certs_sha256": meta.cert_sha256_list,
         "cert_verification": cert_status,
+        "signature_scheme": meta.signature_scheme,
         "permissions": meta.permissions,
         "dangerous_permission_count": len(dangerous_permissions),
         "suspicious_urls": suspicious_urls,

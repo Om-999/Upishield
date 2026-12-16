@@ -692,6 +692,121 @@ def test_unverifiable_app_with_only_permission_url_info_stays_low_risk(
     assert result.level == "Low risk"
 
 
+def test_load_apk_brands_config_accepts_list_and_single_string_hash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+    from engine.apk_analyzer import load_apk_brands_config
+
+    fake_brands = tmp_path / "brands.json"
+    fake_brands.write_text(
+        json.dumps(
+            {
+                "BrandA": {
+                    "packages": {
+                        "com.a.one": "AB" * 32,
+                        "com.a.two": ["CD" * 32, "EF" * 32],
+                    },
+                    "keywords": ["BrandA"],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("engine.apk_analyzer.BRANDS_FILE", fake_brands)
+    load_apk_brands_config.cache_clear()
+    try:
+        loaded = load_apk_brands_config()
+        assert loaded["BrandA"]["packages"]["com.a.one"] == ["ab" * 32]
+        assert loaded["BrandA"]["packages"]["com.a.two"] == ["cd" * 32, "ef" * 32]
+    finally:
+        load_apk_brands_config.cache_clear()
+
+
+def test_tampered_samples_are_not_verified_and_high_risk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("VT_API_KEY", raising=False)
+    tampered_files = sorted(Path("samples/tampered").glob("*.apk"))
+    assert tampered_files
+    for apk_path in tampered_files:
+        result = analyze_apk(apk_path)
+        assert result.details["cert_verification"] != "verified"
+        assert result.details["cert_verification"] == "signature_invalid"
+        assert result.level == "High risk"
+        assert result.score >= 60
+
+
+def test_repackaged_samples_are_high_risk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("VT_API_KEY", raising=False)
+    repackaged_files = sorted(Path("samples/repackaged").glob("*.apk"))
+    assert repackaged_files
+    for apk_path in repackaged_files:
+        result = analyze_apk(apk_path)
+        assert result.details["cert_verification"] == "mismatch"
+        assert result.level == "High risk"
+        assert result.score >= 60
+
+
+def test_verification_unavailable_returns_unverifiable_never_verified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from engine.apk_verifier import SignatureVerificationResult
+
+    monkeypatch.delenv("VT_API_KEY", raising=False)
+    dummy_apk = tmp_path / "bhim.apk"
+    dummy_apk.write_bytes(b"PK\x03\x04dummy")
+
+    mock_apk = MagicMock()
+    mock_apk.get_package.return_value = "in.org.npci.upiapp"
+    mock_apk.get_androidversion_name.return_value = "2.9.6"
+    mock_apk.get_androidversion_code.return_value = "203000096"
+    mock_apk.get_app_name.return_value = "BHIM"
+    mock_apk.get_permissions.return_value = ["android.permission.READ_SMS"]
+    mock_apk.get_certificates_der_v31.return_value = []
+    mock_apk.get_certificates_der_v3.return_value = [b"cert"]
+    mock_apk.get_certificates_der_v2.return_value = []
+    mock_apk.get_certificates_der_v1.return_value = []
+    mock_apk.get_signature_names.return_value = []
+    mock_apk.get_android_manifest_xml.return_value = None
+    mock_apk.get_all_dex.return_value = []
+
+    with (
+        patch("engine.apk_analyzer.APK", return_value=mock_apk),
+        patch(
+            "engine.apk_analyzer.verify_apk_signature",
+            return_value=SignatureVerificationResult(
+                status="unverifiable", reason="mocked unavailable"
+            ),
+        ),
+    ):
+        result = analyze_apk(dummy_apk)
+
+    assert result.details["cert_verification"] == "unverifiable"
+    assert result.details["cert_verification"] != "verified"
+
+
+def test_signature_invalid_on_unknown_package_adds_info_finding_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("VT_API_KEY", raising=False)
+    meta = _base_meta(
+        package_name="com.unknown.app",
+        app_label="Unknown App",
+        signature_verification_status="invalid",
+    )
+    result = analyze_apk_metadata(meta)
+    assert result.details["cert_verification"] == "signature_invalid"
+    assert result.score == 0
+    assert result.level == "Low risk"
+    apk02 = next(f for f in result.findings if f.rule_id == "APK-02")
+    assert apk02.points == 0
+    assert apk02.severity == "info"
+    assert apk02.title == "Signature does not verify"
+
+
 def test_unverifiable_app_with_apk01_escalates_to_high_risk(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -3,7 +3,12 @@
     "domains": ["phonepe.com"],
     "related_domains": [],
     "packages": {
-      "com.phonepe.app": []
+      "com.phonepe.app": [
+        "5335bc4961580b2e39cfe661355386636840686ad00b8dc16061d22236aa7d13"
+      ]
+    },
+    "provenance": {
+      "com.phonepe.app": "AndroZoo (Google Play market, vt_detection 0), 3 versions, same certificate"
     },
     "keywords": ["phonepe"]
   },
@@ -19,7 +24,12 @@
     "domains": ["paytm.com", "paytmbank.com"],
     "related_domains": [],
     "packages": {
-      "net.one97.paytm": []
+      "net.one97.paytm": [
+        "6cc26cfce7ef3e839102d19da83be4caa855120b351d949287d05a06a2ea65ca"
+      ]
+    },
+    "provenance": {
+      "net.one97.paytm": "AndroZoo (Google Play market, vt_detection 0), 3 versions, same certificate"
     },
     "keywords": ["paytm"]
   },
@@ -31,13 +41,21 @@
         "dfc31887e1b4c91ff18cc757de348beec88eae98500a5f7cc2c4095d4c27421a"
       ]
     },
+    "provenance": {
+      "in.org.npci.upiapp": "AndroZoo x3, Play Store phone install, Exodus Privacy SHA-1"
+    },
     "keywords": ["bhim", "npci"]
   },
   "SBI": {
     "domains": ["sbi.co.in", "onlinesbi.sbi"],
     "related_domains": [],
     "packages": {
-      "com.sbi.lotusintouch": []
+      "com.sbi.lotusintouch": [
+        "435776891f2ca214e3ed167c42f60e47d96fa49e0c9ea76dbd9936fa54f15f42"
+      ]
+    },
+    "provenance": {
+      "com.sbi.lotusintouch": "AndroZoo (Google Play market, vt_detection 0), 3 versions, same certificate"
     },
     "keywords": ["sbi", "onlinesbi", "yonosbi"]
   },
@@ -45,7 +63,12 @@
     "domains": ["hdfcbank.com"],
     "related_domains": [],
     "packages": {
-      "com.snapwork.hdfc": []
+      "com.snapwork.hdfc": [
+        "82b9061e55cc897c167538138dbe69f9b2bfd92d1abd42cecc166aa42b321fd9"
+      ]
+    },
+    "provenance": {
+      "com.snapwork.hdfc": "AndroZoo (Google Play market, vt_detection 0), 3 versions, same certificate"
     },
     "keywords": ["hdfc", "hdfcbank"]
   },
@@ -53,7 +76,16 @@
     "domains": ["icicibank.com"],
     "related_domains": [],
     "packages": {
-      "com.csam.icici.bank.imobile": []
+      "com.csam.icici.bank.imobile": [
+        "c204492d7445d35231b2cf32b4f0693bb14cd648bf973ac912a2c13d230d4efc"
+      ],
+      "com.icicibank.pockets": [
+        "af87c6890eb40152461217a2c9cd8385c17278612a314510ed7492856115bbb9"
+      ]
+    },
+    "provenance": {
+      "com.csam.icici.bank.imobile": "AndroZoo (Google Play market, vt_detection 0), 3 versions, same certificate",
+      "com.icicibank.pockets": "AndroZoo (Google Play market, vt_detection 0), 3 versions, same certificate"
     },
     "keywords": ["icici", "icicibank", "imobile"]
   },
@@ -70,7 +102,12 @@
     "related_domains": [],
     "packages": {
       "com.msf.kbank.mobile": [],
-      "com.kotak811mobilebankingapp.instantsavingsupiscanandpayrecharge": []
+      "com.kotak811mobilebankingapp.instantsavingsupiscanandpayrecharge": [
+        "2d3326a8a6efba13cc7f20f00fe3f0992ae0c7474eec846361cd0d902fd7c9f9"
+      ]
+    },
+    "provenance": {
+      "com.kotak811mobilebankingapp.instantsavingsupiscanandpayrecharge": "AndroZoo (Google Play market, vt_detection 0), 3 versions, same certificate and Play Store install on phone"
     },
     "keywords": ["kotak"]
   }
