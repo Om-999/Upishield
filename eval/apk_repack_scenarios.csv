@@ -1,0 +1,3 @@
+group,expected_level,must_fire,must_not_fire,note
+original_bhim,Low risk,,APK-02,official BHIM from the Play Store must verify against the pinned certificate
+repackaged_bhim,High risk,APK-02,,same package and code signed with a different key must not pass
