@@ -16,6 +16,7 @@ from eval.evaluate_real import (
     main,
     offline_guard,
     rewrite_host_only,
+    wilson_interval,
 )
 
 
@@ -36,6 +37,45 @@ def test_compute_detailed_metrics_exact_numbers() -> None:
     assert m["accuracy"] == pytest.approx(5 / 7)
     assert m["fpr"] == pytest.approx(0.25)
     assert m["fp_per_1000"] == pytest.approx(250.0)
+
+
+def test_wilson_interval_values() -> None:
+    ci1 = wilson_interval(1, 95)
+    assert ci1 is not None
+    assert round(ci1[0], 4) == 0.0019
+    assert round(ci1[1], 4) == 0.0572
+
+    ci2 = wilson_interval(0, 174)
+    assert ci2 is not None
+    assert ci2[0] == 0.0
+    assert round(ci2[1], 4) == 0.0216
+
+    ci3 = wilson_interval(50, 100)
+    assert ci3 is not None
+    assert round(ci3[0], 4) == 0.4038
+    assert round(ci3[1], 4) == 0.5962
+
+    assert wilson_interval(0, 0) is None
+
+
+def test_printed_headline_contains_wilson_ci(tmp_path: Path) -> None:
+    dataset_path = tmp_path / "dataset.csv"
+    _write_fake_dataset(dataset_path)
+    out_dir = tmp_path / "out"
+    tranco_path = tmp_path / "missing_tranco.csv"
+
+    report = evaluate_real(
+        split="dev",
+        threshold=30,
+        view="full",
+        dataset_path=dataset_path,
+        tranco_path=tranco_path,
+        out_dir=out_dir,
+        sweep=True,
+    )["report_text"]
+    assert "Recall=0.500 (1/2, 95% CI " in report
+    assert "FPR=0.0000 (0/1, 95% CI " in report
+    assert "FP/1000=0.00 (0/1, 95% CI " in report
 
 
 def test_offline_guard_blocks_socket_calls() -> None:

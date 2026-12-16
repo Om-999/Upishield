@@ -10,6 +10,7 @@ from contextlib import contextmanager
 import csv
 from datetime import datetime, timezone
 import ipaddress
+import math
 from pathlib import Path
 import socket
 import sys
@@ -91,6 +92,40 @@ def offline_guard() -> Iterator[None]:
         patch("engine.url_analyzer.whois.whois", return_value=unavailable_whois),
     ):
         yield
+
+
+def wilson_interval(
+    k: int, n: int, z: float = 1.96
+) -> tuple[float, float] | None:
+    """Return 95% Wilson score confidence interval (low, high) in [0, 1], or None if n == 0."""
+    if n <= 0:
+        return None
+    p = k / n
+    z2 = z * z
+    denom = 1.0 + z2 / n
+    center = (p + z2 / (2.0 * n)) / denom
+    half = (z * math.sqrt((p * (1.0 - p) + z2 / (4.0 * n)) / n)) / denom
+    return max(0.0, center - half), min(1.0, center + half)
+
+
+def _format_rate_ci(
+    label: str,
+    k: int,
+    n: int,
+    decimals: int,
+    scale: float = 1.0,
+) -> str:
+    """Format a rate with its k/n counts and 95% Wilson interval."""
+    ci = wilson_interval(k, n)
+    if ci is None:
+        return f"{label}=n/a ({k}/{n}, 95% CI n/a)"
+    val = (k / n) * scale
+    lo = ci[0] * scale
+    hi = ci[1] * scale
+    return (
+        f"{label}={val:.{decimals}f} "
+        f"({k}/{n}, 95% CI {lo:.{decimals}f}-{hi:.{decimals}f})"
+    )
 
 
 def compute_detailed_metrics(
@@ -286,9 +321,11 @@ def _format_report(
         )
         lines.append(
             f"  TP={m_rand['tp']} FP={m_rand['fp']} FN={m_rand['fn']} TN={m_rand['tn']} | "
-            f"Precision={m_rand['precision']:.3f} Recall={m_rand['recall']:.3f} "
+            f"Precision={m_rand['precision']:.3f} "
+            f"{_format_rate_ci('Recall', m_rand['tp'], m_rand['positives'], 3)} "
             f"F1={m_rand['f1']:.3f} Accuracy={m_rand['accuracy']:.3f} "
-            f"FPR={m_rand['fpr']:.4f} FP/1000={m_rand['fp_per_1000']:.2f}"
+            f"{_format_rate_ci('FPR', m_rand['fp'], m_rand['negatives'], 4)} "
+            f"{_format_rate_ci('FP/1000', m_rand['fp'], m_rand['negatives'], 2, scale=1000.0)}"
         )
 
         m_uniq = compute_detailed_metrics(
@@ -300,9 +337,11 @@ def _format_report(
         )
         lines.append(
             f"  TP={m_uniq['tp']} FP={m_uniq['fp']} FN={m_uniq['fn']} TN={m_uniq['tn']} | "
-            f"Precision={m_uniq['precision']:.3f} Recall={m_uniq['recall']:.3f} "
+            f"Precision={m_uniq['precision']:.3f} "
+            f"{_format_rate_ci('Recall', m_uniq['tp'], m_uniq['positives'], 3)} "
             f"F1={m_uniq['f1']:.3f} Accuracy={m_uniq['accuracy']:.3f} "
-            f"FPR={m_uniq['fpr']:.4f} FP/1000={m_uniq['fp_per_1000']:.2f}"
+            f"{_format_rate_ci('FPR', m_uniq['fp'], m_uniq['negatives'], 4)} "
+            f"{_format_rate_ci('FP/1000', m_uniq['fp'], m_uniq['negatives'], 2, scale=1000.0)}"
         )
 
         kw_rows = [r for r in evaluated_rows if r["slice"] == "india_keyword"]
@@ -313,7 +352,8 @@ def _format_report(
             )
             lines.append(
                 f"[slice=india_keyword] (n={m_kw['total']}, phish={m_kw['positives']}) "
-                f"TP={m_kw['tp']} FN={m_kw['fn']} Recall={m_kw['recall']:.3f}"
+                f"TP={m_kw['tp']} FN={m_kw['fn']} "
+                f"{_format_rate_ci('Recall', m_kw['tp'], m_kw['positives'], 3)}"
             )
 
         hm_rows = [r for r in evaluated_rows if r["slice"] == "india_handmade"]
@@ -324,7 +364,9 @@ def _format_report(
             )
             lines.append(
                 f"[slice=india_handmade] (n={m_hm['total']}, benign={m_hm['negatives']}) "
-                f"FP={m_hm['fp']} TN={m_hm['tn']} FPR={m_hm['fpr']:.4f} FP/1000={m_hm['fp_per_1000']:.2f}"
+                f"FP={m_hm['fp']} TN={m_hm['tn']} "
+                f"{_format_rate_ci('FPR', m_hm['fp'], m_hm['negatives'], 4)} "
+                f"{_format_rate_ci('FP/1000', m_hm['fp'], m_hm['negatives'], 2, scale=1000.0)}"
             )
 
     if sweep:
@@ -333,13 +375,20 @@ def _format_report(
         lines.append("--- Threshold Sweep (HEADLINE slice=random, dev only) ---")
         lines.append(
             f"  {'Thresh':>6s} {'n':>5s} {'TP':>5s} {'FP':>5s} {'FN':>5s} {'TN':>5s} "
-            f"{'Prec':>7s} {'Rec':>7s} {'FPR':>8s} {'FP/1000':>8s}"
+            f"{'Prec':>7s} {'Rec':>7s} {'FPR':>8s} {'FP/1000':>8s} | "
+            f"{'Recall 95% CI':28s} | {'FPR 95% CI':30s} | {'FP/1000 95% CI'}"
         )
         for row_m in table:
+            rec_str = _format_rate_ci("Rec", row_m["tp"], row_m["positives"], 3)
+            fpr_str = _format_rate_ci("FPR", row_m["fp"], row_m["negatives"], 4)
+            fpk_str = _format_rate_ci(
+                "FP/1000", row_m["fp"], row_m["negatives"], 2, scale=1000.0
+            )
             lines.append(
                 f"  {row_m['threshold']:6d} {row_m['total']:5d} {row_m['tp']:5d} {row_m['fp']:5d} "
                 f"{row_m['fn']:5d} {row_m['tn']:5d} {row_m['precision']:7.3f} "
-                f"{row_m['recall']:7.3f} {row_m['fpr']:8.4f} {row_m['fp_per_1000']:8.2f}"
+                f"{row_m['recall']:7.3f} {row_m['fpr']:8.4f} {row_m['fp_per_1000']:8.2f} | "
+                f"{rec_str:28s} | {fpr_str:30s} | {fpk_str}"
             )
         if best_f1 is not None:
             lines.append(
@@ -366,8 +415,9 @@ def _format_report(
         evaluated_rows, top_100k_domains, threshold
     )
     for group_name, stats in breakdown.items():
+        rec_ci = _format_rate_ci("Recall", stats["tp"], stats["total"], 3)
         lines.append(
-            f"  {group_name:18s}: TP={stats['tp']:3d} / {stats['total']:3d} (Recall={stats['recall']:.3f})"
+            f"  {group_name:18s}: TP={stats['tp']:3d} / {stats['total']:3d} ({rec_ci})"
         )
 
     # Per-rule table

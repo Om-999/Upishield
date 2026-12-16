@@ -42,3 +42,6 @@ Outputs:
   .venv\Scripts\python.exe eval\evaluate_real.py --split test --final
   ```
   Running `--split test` requires `--final` and writes `eval/data_real/TEST_RUN_DONE.txt`. Both `--view full` and `--view host` share this guard: subsequent `--split test` runs in either view are refused unless `--force` is passed (which prints a warning that the numbers are invalid for final reporting). Per-row outputs are saved to `eval/data_real/results_<split>_<view>.csv`, and console output never prints full phishing URLs.
+
+### Confidence Intervals (95% Wilson Score Interval)
+All reported recall, false-positive rate (FPR), and FP-per-1000 numbers in `eval/evaluate_real.py` carry a 95% Wilson score confidence interval (`z = 1.96`) alongside the exact `k/n` counts. Unlike the normal-approximation Wald interval, the Wilson score interval remains well-behaved for small sample sizes and extreme proportions (including `0/n` false positives), never producing negative bounds or collapsing to zero width.
