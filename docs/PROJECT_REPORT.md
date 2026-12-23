@@ -1,166 +1,230 @@
-# UPIShield — Project Report
+# UPIShield: Project Report
 
-## 1. Executive Summary
-**UPIShield** is an India-focused static-analysis toolkit designed to help everyday users identify whether a **web link**, a **UPI payment URI / QR code**, or an **Android APK** is likely a scam before they click, pay, or install. Every scan produces a transparent **0–100 risk score**, a **risk level** (`Low risk`, `Suspicious`, or `High risk`), and **plain-language explanations** with zero technical jargon.
+# 1. Introduction
 
-Key implemented capabilities:
-- **URL Phishing & Lookalike Analyzer** (`URL-01` to `URL-11`)
-- **QR Decoder & UPI Payment Analyzer** (`UPI-00` to `UPI-07`)
-- **Static-Only Android APK Analyzer** (`APK-01` to `APK-12`) — never executes, installs, or opens APKs
-- **FastAPI REST Backend** with CORS support (`api/main.py`)
-- **Streamlit Threat Analysis Portal** (`dashboard/app.py`)
-- **Chrome Extension (Manifest V3)** (`extension/`)
-- **Automated Test Suite** (`99 passed` in `pytest`) & **Evaluation Pipeline** (`eval/evaluate.py`, `eval/urls.csv`)
+## 1.1 Problem
 
----
+UPI users in India receive payment links, QR codes, web links and app files from people they do not know. Some are used to trick users into paying money or installing a harmful app. An ordinary user has little help in judging them before acting.
 
-## 2. System Architecture
+## 1.2 Objective
+
+UPIShield is a toolkit that checks a web link, a UPI payment request or QR code, or an Android APK and returns a score from 0 to 100, a risk level and plain-language reasons.
+
+## 1.3 Scope
+
+The checks are rule-based. APK files are read but never installed or run. The project includes an API, a dashboard and a Chrome extension; the extension checks web links only. UPIShield gives warning signs. It does not certify that anything is safe.
+
+# 2. Background
+
+UPI lets users pay through a payment ID or a QR code. A common fraud presents an outgoing payment as money coming in, for example as a refund or cashback. NPCI's guidance is that the UPI PIN is not required to receive money and that a QR code is scanned only to pay [1]. A Department of Telecommunications advisory also warns about unexpected payment requests, links and app installations [2].
+
+Existing defences include phishing blocklists such as the OpenPhish feed, and file reputation services such as VirusTotal. These depend on a threat already being known. UPIShield instead applies explainable rules to the link, payment request or app itself, and can optionally look up an APK hash on VirusTotal.
+
+# 3. System Design
 
 ```mermaid
 flowchart LR
-    U[User / Browser / Analyst] --> ST[Streamlit Portal<br/>dashboard/app.py]
-    U --> EXT[Chrome Extension MV3<br/>extension/]
-    EXT -->|POST /analyze/url| API[FastAPI Backend<br/>api/main.py]
-    API --> URL[URL Analyzer<br/>engine/url_analyzer.py]
-    API --> QR[QR Decoder<br/>engine/qr_decoder.py]
-    API --> UPI[UPI Analyzer<br/>engine/upi_analyzer.py]
-    API --> APK[APK Analyzer<br/>engine/apk_analyzer.py]
-    ST --> URL
-    ST --> QR
-    ST --> UPI
-    ST --> APK
-    QR -->|upi://| UPI
-    QR -->|http/https| URL
-    UPI -->|UPI-06 embedded URL| URL
-    URL --> SCORE[Scoring Engine<br/>engine/scoring.py]
-    UPI --> SCORE
-    APK --> SCORE
-    SCORE --> RES[AnalysisResult JSON<br/>engine/models.py]
+    EXT[Chrome extension] -->|URL only| API[FastAPI backend]
+    API --> URL[URL analyzer]
+    API --> QR[QR decoder]
+    API --> UPI[UPI analyzer]
+    API --> APK[APK analyzer]
+    DASH[Streamlit dashboard] --> URL
+    DASH --> QR
+    DASH --> UPI
+    DASH --> APK
+    QR --> UPI
+    QR --> URL
+    UPI -->|embedded link| URL
+    URL --> S[Scoring engine]
+    UPI --> S
+    APK --> S
 ```
 
----
-
-## 3. Repository Structure
-
-| Path | Purpose |
+| Part | Role |
 |---|---|
-| [engine/models.py](file:///d:/Project/upishield/engine/models.py) | Pydantic models: `Finding` and `AnalysisResult` |
-| [engine/scoring.py](file:///d:/Project/upishield/engine/scoring.py) | Score summation (capped at 100), risk level thresholds, verdict builder |
-| [engine/url_analyzer.py](file:///d:/Project/upishield/engine/url_analyzer.py) | Static URL parsing, redirect resolution, WHOIS age, `URL-01`–`URL-11` |
-| [engine/qr_decoder.py](file:///d:/Project/upishield/engine/qr_decoder.py) | OpenCV QR decoding (`cv2.QRCodeDetector`) and payload routing |
-| [engine/upi_analyzer.py](file:///d:/Project/upishield/engine/upi_analyzer.py) | UPI URI parser and `UPI-00`–`UPI-07` rules |
-| [engine/apk_analyzer.py](file:///d:/Project/upishield/engine/apk_analyzer.py) | Androguard static manifest/cert/permission/DEX inspection (`APK-01`–`APK-12`) |
-| [data/brands.json](file:///d:/Project/upishield/data/brands.json) | Official Indian UPI/bank domains, keywords, and Play Store package IDs |
-| [data/upi_handles.json](file:///d:/Project/upishield/data/upi_handles.json) | Known Indian UPI PSP handles (`@ybl`, `@oksbi`, `@paytm`, etc.) |
-| [data/keywords.json](file:///d:/Project/upishield/data/keywords.json) | Scam/urgency keywords, suspicious TLDs, and URL shorteners |
-| [api/main.py](file:///d:/Project/upishield/api/main.py) | FastAPI endpoints (`/health`, `/analyze/url`, `/analyze/upi`, `/analyze/qr`, `/analyze/apk`) |
-| [dashboard/app.py](file:///d:/Project/upishield/dashboard/app.py) | 4-tab Streamlit threat portal with SVG risk gauge and scan history |
-| [extension/](file:///d:/Project/upishield/extension/manifest.json) | Manifest V3 Chrome extension for one-click active-tab link scanning |
-| [eval/evaluate.py](file:///d:/Project/upishield/eval/evaluate.py) | Confusion matrix, precision, recall, F1, accuracy, and VirusTotal comparison |
-| [eval/urls.csv](file:///d:/Project/upishield/eval/urls.csv) | 54 labeled URLs (27 benign, 27 phishing/scam) |
-| [tests/](file:///d:/Project/upishield/tests/test_scoring.py) | 99 pytest unit & API tests |
+| `engine/` | Analyzers, scoring and result models |
+| `data/` | Brand, UPI handle and keyword lists |
+| `api/` | FastAPI endpoints |
+| `dashboard/` | Streamlit interface |
+| `extension/` | Manifest V3 link checker |
+| `eval/`, `tests/` | Evaluation scripts and 222 automated tests |
 
----
+Every analyzer returns the same structure: score, level, findings and a summary.
 
-## 4. Common Data Model & Risk Scoring
+# 4. Implementation
 
-Defined in [engine/models.py](file:///d:/Project/upishield/engine/models.py) and [engine/scoring.py](file:///d:/Project/upishield/engine/scoring.py):
+Each rule that fires adds its points. The score is capped at 100. 0–29 is Low risk, 30–59 Suspicious and 60–100 High risk.
 
-- **`Finding`**: `rule_id`, `title`, `severity` (`low` | `medium` | `high`), `points`, `explanation`
-- **`AnalysisResult`**: `target_type` (`url` | `upi` | `qr` | `apk`), `target`, `score` (`min(100, sum of points)`), `level`, `findings`, `details`, `summary`
-- **Risk Thresholds**:
-  - `0–29`: **Low risk**
-  - `30–59`: **Suspicious**
-  - `60–100`: **High risk**
+## 4.1 URL rules
 
----
-
-## 5. Detection Rules Reference
-
-### 5.1 URL Analyzer (`URL-01` to `URL-11`)
-Network safety constraints: 5s timeout, up to 5 manual redirects, never downloads/executes response bodies.
-
-| ID | Rule | Points |
+| Rule | What it detects | Points |
 |---|---|---|
-| `URL-01` | Registered domain within Levenshtein distance ≤ 2 of an official brand domain | 35 |
-| `URL-02` | Brand keyword in hostname/path on a non-official domain | 25 |
-| `URL-03` | Punycode (`xn--`) or non-ASCII IDN homograph | 30 |
-| `URL-04` | Known URL shortener (also resolves and analyzes final destination) | 10 |
-| `URL-05` | Raw IPv4/IPv6 address used as host | 25 |
-| `URL-06` | Suspicious TLD (`.xyz`, `.top`, `.click`, `.icu`, etc.) | 10 |
-| `URL-07` | Scam/urgency keywords (`kyc`, `verify`, `refund`, `reward`, `blocked`, etc.) | 10 |
-| `URL-08` | Missing HTTPS encryption | 10 |
-| `URL-09` | Domain age < 30 days via WHOIS (0-pt info note if lookup fails) | 25 |
-| `URL-10` | More than 3 HTTP redirects | 10 |
-| `URL-11` | Link points directly to an `.apk` download | 25 |
+| URL-01 | Domain 1 or 2 character edits away from an official brand domain | 35 |
+| URL-02 | Brand keyword in the hostname of an unofficial site | 25 |
+| URL-02 | Brand keyword only in the path (not on a trusted platform) | 10 |
+| URL-03 | Punycode or non-ASCII lookalike characters | 30 |
+| URL-04 | URL shortener | 10 |
+| URL-05 | IP address used as the host | 30 |
+| URL-06 | Suspicious top-level domain | 10 |
+| URL-07 | Scam or urgency keywords | 10 |
+| URL-08 | No HTTPS | 10 |
+| URL-09 | Very new domain (0-point note if the lookup fails) | 25 |
+| URL-10 | More than 3 redirects | 10 |
+| URL-11 | Direct link to an APK file | 25 |
+| URL-12 | "bank.in" or "bank-in" imitation on a domain that is not .bank.in | 30 |
+| URL-13 | Page on a free or user-hosting platform | 15 |
+| URL-14 | Numeric or machine-generated label in the address | 10 |
+| BANK-IN | Genuine .bank.in domain (information only) | 0 |
+| URL-SAFE | Live checks skipped for a local, private or restricted address | 0 |
+| URL-NET | Website could not be reached | 0 |
 
-### 5.2 QR Decoder & UPI Analyzer (`UPI-00` to `UPI-07`)
-`qr_decoder.py` decodes QR images with `cv2.QRCodeDetector` (optional `pyzbar` fallback) and routes `upi://` → UPI analyzer, `http(s)://` → URL analyzer, or returns an unknown-payload result (`QR-00`).
+## 4.2 UPI rules
 
-| ID | Rule | Points |
+| Rule | What it detects | Points |
 |---|---|---|
-| `UPI-00` | Always-shown safety reminder: scanning/approving only sends money out | 0 |
-| `UPI-01` | Missing or malformed VPA (`name@handle`) | 20 |
-| `UPI-02` | Unknown PSP handle not in `data/upi_handles.json` | 15 |
-| `UPI-03` | Payee name claims brand/authority while VPA looks personal (mostly digits) | 30 |
-| `UPI-04` | Pre-filled amount AND urgency/refund/reward note | 20 |
-| `UPI-05` | Amount ≥ ₹10,000 | 10 |
-| `UPI-06` | Embedded URL in `url` param or note → analyzed via URL analyzer and merged | — |
-| `UPI-07` | Currency (`cu`) specified and not `INR` | 15 |
+| UPI-00 | Safety reminder, always shown | 0 |
+| UPI-01 | Missing or malformed UPI ID | 20 |
+| UPI-02 | Unknown payment handle | 15 |
+| UPI-03 | Brand or authority payee name with a personal-looking UPI ID | 30 |
+| UPI-04 | Pre-filled amount with an urgency, refund or reward note | 20 |
+| UPI-05 | Amount of ₹10,000 or more | 10 |
+| UPI-07 | Currency other than INR | 15 |
+| UPI-08 | Same critical field (pa, am, cu) given twice with different values | 30 |
 
-### 5.3 APK Static Analyzer (`APK-01` to `APK-12`)
-Uses `androguard.core.apk.APK` statically. Always records `package_name`, `version`, `app_label`, `file_sha256`, `signing_cert_sha256`, and `permissions` in `details`.
+A web link embedded in a UPI request is also analysed with the URL rules.
 
-| ID | Rule | Points |
+### QR rules
+
+A QR code holding a `upi://` request goes to the UPI rules, and a web link goes to the URL rules. Other content is covered below.
+
+| Rule | What it detects | Points |
 |---|---|---|
-| `APK-01` | App label contains known brand name while package ID is not official | 35 |
-| `APK-02` | Official package ID but signing certificate SHA-256 mismatches `brands.json` | 50 |
-| `APK-03` | SMS permissions (`READ_SMS` / `RECEIVE_SMS` / `SEND_SMS`) | 15 |
-| `APK-04` | Declares an Accessibility Service | 20 |
-| `APK-05` | Declares a Device Admin receiver | 15 |
-| `APK-06` | `SYSTEM_ALERT_WINDOW` (draw over other apps) | 10 |
-| `APK-07` | `REQUEST_INSTALL_PACKAGES` | 8 |
-| `APK-08` | `READ_CONTACTS` / `READ_CALL_LOG` | 8 |
-| `APK-09` | Hardcoded Telegram bot API URL, raw IP URL, or unencrypted HTTP endpoint in DEX strings | 15 |
-| `APK-10` | Debug certificate or unsigned APK | 10 |
-| `APK-11` | 6 or more dangerous-group permissions | 10 |
-| `APK-12` | Optional VirusTotal SHA-256 hash lookup (`VT_API_KEY`, disk-cached, rate-limited, ≥ 5 engines) | 30 |
+| QR-00 | Other scheme that cannot be checked (information only) | 0 |
+| QR-01 | QR code that opens a messaging or other app (`sms:`, `smsto:`, `mms:`, `mmsto:`, `intent:`) | 35 |
 
----
+An unrecognised QR code scores 0. This does not mean it is safe.
 
-## 6. Testing & Evaluation Results
 
-### 6.1 Unit & Integration Tests
-Command: `.venv\Scripts\pytest.exe -v`
-- **Result**: **99 passed** (0 failures, 0 warnings).
-- Coverage includes positive and negative tests for every URL, UPI, QR, APK, and scoring rule, plus FastAPI endpoint tests (with `httpx`, `whois`, and `androguard` mocked in unit tests).
+## 4.3 APK rules
 
-### 6.2 URL Dataset Evaluation
-Command: `.venv\Scripts\python.exe eval\evaluate.py` on [eval/urls.csv](file:///d:/Project/upishield/eval/urls.csv) (`n = 54`: 27 benign, 27 phishing/scam, threshold = `30`):
+The APK is read statically and is never installed or run.
 
-| Metric | Value |
+| Rule | What it detects | Points |
+|---|---|---|
+| APK-01 | Brand name in the app label with an unofficial package name | 35 |
+| APK-02 | Official package with a different signing key or invalid signature (pinned packages only) | 60 |
+| APK-03 | SMS permissions | 15 |
+| APK-04 | Accessibility service | 20 |
+| APK-05 | Device admin receiver | 15 |
+| APK-06 | Draw over other apps | 10 |
+| APK-07 | Install other apps | 8 |
+| APK-08 | Contacts or call-log access | 8 |
+| APK-09 | Telegram bot URL or public IP address in the code | 15 |
+| APK-10 | Unsigned or debug-signed | 10 |
+| APK-11 | Six or more other dangerous permissions (information only) | 0 |
+| APK-12 | VirusTotal hash lookup, 5 or more engines (optional) | 30 |
+
+For a verified official app, APK-03, APK-08, APK-09 and APK-11 add no points.
+
+# 5. Evaluation
+
+## 5.1 Method
+
+The URL rules, points and threshold were frozen before the test split was evaluated, and the test split was run once. The headline threshold is 30 (Suspicious) and 60 is secondary. The evaluation was offline, so the domain-age (URL-09) and redirect rules could not score. Intervals are 95% Wilson intervals.
+
+Benign URLs come from the Tranco list (ID 648YX). Phishing URLs come from the OpenPhish community feed and Phishing.Database.
+
+## 5.2 URL results (random slice, threshold 30)
+
+| Measure | By URL row | By unique host |
+|---|---|---|
+| Precision | 1.000 | 1.000 |
+| Recall | 12.7% (19/150; 8.3–18.9%) | 12.3% (18/146; 7.9–18.6%) |
+| False-positive rate | 0% (0/452; 0–0.84%) | 0% (0/226; 0–1.67%) |
+
+| Phishing type | Detected |
 |---|---|
-| True Positives (TP) | 26 |
-| False Positives (FP) | 0 |
-| False Negatives (FN) | 1 |
-| True Negatives (TN) | 27 |
-| **Precision** | **1.000** |
-| **Recall** | **0.963** |
-| **F1 Score** | **0.981** |
-| **Accuracy** | **0.981** |
+| Raw IP address | 19/19 |
+| Hosted on a popular domain | 0/36 |
+| Dedicated phishing domain | 0/95 |
 
----
+At threshold 60 no phishing URL was detected (0/150). On the India keyword slice, which is noisy and keyword-selected, recall at threshold 30 was 1/17. The 15 hand-picked benign Indian URLs produced no false positives.
 
-## 7. Security, Privacy & Limitations
-- **Static-only APK inspection**: APKs uploaded to `/analyze/apk` or the Streamlit portal are constrained to 100 MB, written to a temporary file, parsed statically, and deleted in a `finally` block.
-- **No file uploads to VirusTotal**: `APK-12` performs SHA-256 hash lookups only, caches responses in `.vt_cache.json`, and enforces the free-tier limits (4 req/min, 500 req/day).
-- **Current manual gaps**:
-  1. Official Play Store signing certificate SHA-256 hashes in [data/brands.json](file:///d:/Project/upishield/data/brands.json) should be populated from real installed copies so `APK-02` can verify official banking packages.
-  2. Real labeled benign/malicious APKs (`eval/apks/benign/` and `eval/apks/malicious/`) are needed to run the APK confusion-matrix evaluation.
+**Interpretation.** The URL rules raised no false alarms on this sample but missed most phishing. Every detection in the random slice was a raw IP address. A "Low risk" result therefore does not mean a link is safe.
 
----
+## 5.3 UPI and QR scenarios
 
-## 8. Future Work
-- Bilingual Hindi explanations (`explanation_hi`) in `Finding` and the UI
-- Lightweight ML classifier on APK permission/manifest features alongside the deterministic rule engine
-- Automated domain/certificate hash refresh pipeline
+Of 18 hand-written scenarios, 16 passed as expected and 2 that had been recorded as known gaps were closed. None failed. The scenarios are synthetic and written by the developer, so they show intended behaviour and are not a measure of real-world accuracy.
+
+## 5.4 APK false positives
+
+On 95 Google Play apps from AndroZoo with no VirusTotal detections, 1 was flagged: 1.05% (95% interval 0.19–5.72%). This says nothing about detection of malicious apps.
+
+Two of the 95 apps were reported as having an invalid signature, which added no points. For one (v1 signature only), jarsigner verified the signature when weak algorithms were allowed, so this is a likely false alarm; the verifier does not support MD5. For the other, v1 verified but v2/v3 was not independently checked.
+
+# 6. Testing
+
+## 6.1 APK tampering and repackaging (BHIM only)
+
+Expectations were committed before the analyzer was run.
+
+| Case | Samples | Result |
+|---|---|---|
+| Original app | 4 | Signature verified, score 0, Low risk |
+| Re-signed with a different key | 4 | High risk |
+| File added, old signature kept | 3 | High risk |
+| One central directory byte changed | 3 | High risk |
+
+All 10 modified copies were rated High risk. APK-02 appeared on the 4 originals as a 0-point informational finding. Under a literal reading of the pre-registered "must not fire" condition those 4 rows fail; counting only rules that add points, they pass.
+
+## 6.2 Chrome extension (manual)
+
+| Test | Observed | Result |
+|---|---|---|
+| google.com | 0/100, Low risk | Pass |
+| sbi-kyc-verify.example.com (HTTP) | 45/100, Suspicious | Pass |
+| Current Tab button | Tab address loaded and scanned | Pass |
+| Empty input | Asks for a URL | Pass |
+| API stopped | "Could not reach" message | Pass |
+| chrome:// page | Box stays empty, no crash | Pass |
+
+# 7. Limitations
+
+**URL detection**
+- Recall on the frozen test was 12.7%. All detections in the random slice were raw IP addresses.
+- The evaluation was offline, so domain age and redirect rules were not measured.
+- A "Low risk" result does not mean a link is safe.
+
+**APK analysis**
+- The tampering and repackaging test covered BHIM only. Re-signed copies used v1 signatures.
+- Detection of real malicious APKs was not evaluated.
+- An invalid signature adds points only for apps with a pinned certificate.
+- The verifier does not support MD5 signatures, which can cause a false "invalid signature" on old apps.
+- The "Unverified" level cannot currently be reached.
+- For a verified official app, a suspicious URL in the code adds no points.
+- Google Pay, Axis Bank and one Kotak package have no pinned certificate.
+
+**UPI and QR**
+- UPI scenarios are synthetic and developer-written.
+- QR decoding was not evaluated on real images.
+
+**Privacy and operation**
+- URL analysis sends a request to the submitted site, which can see the IP address of the machine running UPIShield.
+- The dashboard accepts APKs up to 100 MB, while the API default is 300 MB.
+
+# 8. Conclusion and Future Work
+
+UPIShield gives explainable checks for links, payment requests and apps. In testing it produced few false alarms, but its URL rules missed most phishing, so pattern checks alone are not enough.
+
+Future work:
+- Add an optional live phishing feed lookup.
+- Pin more official certificates and test more banking apps.
+- Evaluate on malicious APKs and real QR images.
+- Fix the MD5 handling, the invalid-signature scoring and the unreachable "Unverified" level.
+- Add Hindi explanations.
+
+# References
+
+1. NPCI, UPI Safety Shield. https://npci.org.in/what-we-do/upi/upi-safety-shield
+2. Department of Telecommunications, UPI Fraud Alert. https://www.sancharsaathi.gov.in/SancharSaathiDocuments/KeepYourselfAwareDocuments/UPIFraudAlert.pdf

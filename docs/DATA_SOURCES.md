@@ -1,4 +1,4 @@
-﻿# Data sources and what each component was evaluated on
+# Data sources and what each component was evaluated on
 
 | Component | Data | Source and snapshot | Size | Terms |
 |---|---|---|---|---|
@@ -10,5 +10,5 @@
 | APK, legit | APKs pulled from my own phone (Play Store installs) | 2026-12 | 2 apps | Own device |
 | UPI/QR | 18 hand-written scenarios from documented scam patterns | eval/upi_scenarios.csv | 18 | Synthetic, fake VPAs only |
 
-Not yet evaluated on real data: APK detection of malicious or repackaged apps, QR decoding of real images, the Chrome extension.
+Not yet evaluated on real data: APK detection of real malicious apps, QR decoding of real images. Repackaging and tampering was tested on BHIM only. The Chrome extension was tested manually.
 Raw data is kept in eval/raw/ and samples/ and is git-ignored. Scripts, protocols, result files and split hashes are committed.
