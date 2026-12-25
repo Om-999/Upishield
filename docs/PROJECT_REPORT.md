@@ -211,7 +211,6 @@ All 10 modified copies were rated High risk. APK-02 appeared on the 4 originals 
 
 **Privacy and operation**
 - URL analysis sends a request to the submitted site, which can see the IP address of the machine running UPIShield.
-- The dashboard accepts APKs up to 100 MB, while the API default is 300 MB.
 
 # 8. Conclusion and Future Work
 

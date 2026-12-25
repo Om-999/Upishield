@@ -20,9 +20,9 @@ from engine.qr_decoder import analyze_qr_bytes
 from engine.upi_analyzer import analyze_upi
 from engine.url_analyzer import analyze_url
 
-DEFAULT_MAX_APK_MB = 300
+DEFAULT_MAX_APK_MB = 100
 MAX_APK_MB = int(os.getenv("MAX_APK_MB", str(DEFAULT_MAX_APK_MB)))
-MAX_APK_BYTES = MAX_APK_MB * 1024 * 1024  # 300 MB default
+MAX_APK_BYTES = MAX_APK_MB * 1024 * 1024  # 100 MB default
 MAX_QR_BYTES = 5 * 1024 * 1024  # 5 MB
 MAX_QR_PIXELS = 25_000_000  # 25 MP cap against decompression bombs
 _CHUNK_SIZE = 1024 * 1024  # 1 MB
